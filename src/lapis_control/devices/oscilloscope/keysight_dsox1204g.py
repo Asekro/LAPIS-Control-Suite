@@ -482,7 +482,7 @@ class KeysightDSOX1204G:
 
         Supports WORD (default), BYTE, or ASCII. AUTO selects RAW for NORMAL/HRES
         and NORMAL for averaging. points is a request; the actual length comes
-        from the preamble. A transfer of two million points is not guaranteed.
+        from the preamble. RAW requests are limited by the available acquisition memory.
         stop=False requires an already stopped device. Enable channels BEFORE
         acquisition; this method does not enable additional channels.
         """
@@ -511,7 +511,16 @@ class KeysightDSOX1204G:
             mode = ("NORMAL" if kind == "AVER" else "RAW") if mode == "AUTO" else mode
             if mode == "RAW" and kind == "AVER":
                 raise ScopeError("RAW is unavailable for AVERAGE; use points_mode='NORMAL'.")
-            count = min(points, 1000) if mode == "NORMAL" else points
+            if mode == "RAW":
+                available = int(self.query_scpi(":ACQuire:POINts?"))
+                if available <= 0:
+                    raise ScopeError("No raw acquisition points available.")
+                count = min(points, available)
+                # An entire raw record may have a length outside the numeric presets.
+                if count not in allowed:
+                    count = "RAW"
+            else:
+                count = min(points, 1000)
             result = {}
             for ch in channels:
                 if self.query_scpi(f":CHANnel{ch}:DISPlay?") != "1":
@@ -571,6 +580,7 @@ class KeysightDSOX1204G:
         with self._lock:
             return {
                 "output": bool(int(self.query_scpi(":WGEN:OUTPut?"))),
+                "gen_out": self.query_scpi(":CALibrate:OUTPut?"),
                 "function": self.query_scpi(":WGEN:FUNCtion?"),
                 "load": self.query_scpi(":WGEN:OUTPut:LOAD?"),
                 "polarity": self.query_scpi(":WGEN:OUTPut:POLarity?"),
@@ -625,6 +635,8 @@ class KeysightDSOX1204G:
 
     @staticmethod
     def _verify_ttl(actual, expected):
+        if actual["gen_out"] not in ("WAVE", "OFF"):
+            raise ScopeError("Select WaveGen under Utility > Options > Auxiliary > Gen Out.")
         if (actual["function"] != "PULS" or actual["polarity"] != "NORM"
                 or actual["modulation"] or actual["noise_percent"] != 0):
             raise ScopeError(f"Unexpected WaveGen configuration: {actual}")
@@ -665,11 +677,11 @@ class KeysightDSOX1204G:
                 raise
 
     def timed_ttl_window(self, max_on_s: float, cancel: Event, *, deadline: float | None = None) -> bool:
-        """Stop the periodic source at the first fresh scope trigger or gate deadline.
+        """Enable WaveGen once and request OFF on the first trigger, cancellation or deadline.
 
-        Preserve the clear-on-read trigger event for wait_for_single(). An
-        independent time limit also applies if the capture input sees no edge.
-        Host timing cannot guarantee a physical pulse count.
+        Poll the TRG bit in *STB? without consuming TER. Return whether the scope
+        reported the edge in time. The caller can then complete the fresh Single
+        with wait_for_single(). USB and host timing cannot guarantee a pulse count.
         """
         with self._lock:
             if self._ttl_config is None or not self._single_pending:
@@ -677,9 +689,9 @@ class KeysightDSOX1204G:
             state = self.wavegen_state()
             self._verify_ttl(state, self._ttl_config)
             period = 1 / state["frequency_hz"]
-            duration = min(_number(max_on_s, "max_on_s"), 0.8 * period)
-            if state["output"] or period < 1 or state["pulse_width_s"] >= duration:
-                raise ScopeError("Pulse window requires an idle, slow generator and a sub-period gate.")
+            duration = min(_number(max_on_s, "max_on_s", 0), 3 * period)
+            if state["output"] or period < 0.5 or state["pulse_width_s"] >= duration:
+                raise ScopeError("Trigger cutoff requires idle WaveGen at up to 2 Hz and a window longer than the pulse.")
             self.check_errors()
             self.require_untriggered_single()
             if cancel.is_set():
@@ -689,7 +701,8 @@ class KeysightDSOX1204G:
             # Finish validation before ON. Bound each I/O during the gate and
             # schedule OFF from before the write, including acknowledgement latency.
             self._wavegen_touched = True
-            with self._timeout(min(0.25, 0.05 * period, self.timeout_ms / 1000)):
+            detected_at = None
+            with self._timeout(min(0.25, duration, self.timeout_ms / 1000)):
                 start = time.monotonic()
                 cutoff = start + duration
                 if deadline is not None:
@@ -701,11 +714,10 @@ class KeysightDSOX1204G:
                     if self.query_scpi(":WGEN:OUTPut?") != "1":
                         raise ScopeError("WaveGen ON not confirmed.")
                     while not cancel.is_set() and time.monotonic() < cutoff:
-                        if int(self.query_scpi(":TER?")):
-                            self._trigger_seen = True
-                            cancel.wait(min(state["pulse_width_s"], max(0.0, cutoff-time.monotonic())))
+                        if int(self.query_scpi("*STB?")) & 1:  # TRG, bit 0 (Keysight 9018-07747, p. 138).
+                            detected_at = time.monotonic()
                             break
-                        cancel.wait(min(0.025, max(0.0, cutoff-time.monotonic())))
+                        cancel.wait(min(0.005, max(0.0, cutoff - time.monotonic())))
                 finally:
                     # Even if the ON acknowledgement was lost and regular I/O
                     # is blocked, issue OFF. A poisoned session cannot verify it.
@@ -713,14 +725,15 @@ class KeysightDSOX1204G:
                         self._inst.write(":WGEN:OUTPut OFF")
                         if self._io_failed or self.query_scpi(":WGEN:OUTPut?") != "0":
                             raise ScopeError("WaveGen OFF unconfirmed; inspect the physical output.")
+                        off_confirmed_at = time.monotonic()
                     except BaseException:
                         self._io_failed = True
                         self._ttl_config = None
                         raise
-            if time.monotonic() - start >= period:
-                raise ScopeError("Late WaveGen shutdown; pulse count needs inspection.")
-            self.check_errors()
-            return self._trigger_seen
+                self.check_errors()
+            if detected_at is not None and off_confirmed_at - detected_at >= period:
+                raise ScopeError("WaveGen OFF confirmed a period or more after the trigger; inspect the pulse count.")
+            return detected_at is not None and detected_at < cutoff
 
     def status(self):
         """Read basic status and measurement settings without resetting or changing outputs."""

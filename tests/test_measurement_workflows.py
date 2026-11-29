@@ -78,8 +78,10 @@ class ShotTests(unittest.TestCase):
         self.assertEqual(count, 501)
         self.assertEqual(measurement.metadata['laser_counts'], (500, 501))
         self.assertEqual(measurement.labels, {1:'Signal 1', 2:'Signal 2'})
-        self.scope.configure_ttl.assert_called_once_with(load='HIGHZ', low_v=0, high_v=5, frequency_hz=.1,
-                                                        pulse_width_s=50e-6)
+        self.scope.configure_ttl.assert_called_once_with(load='HIGHZ', low_v=0, high_v=5, frequency_hz=2,
+                                                        pulse_width_s=20e-6)
+        self.assertEqual(self.scope.timed_ttl_window.call_args.args, (.75, self.cancel))
+        self.assertEqual(measurement.metadata['gate_limit_s'], .75)
         self.scope.read_waveforms.assert_called_once_with((1, 2), points=10000, stop=False)
 
     def test_zero_multiple_and_reversed_counts_never_succeed_or_retry(self):
@@ -147,6 +149,16 @@ class ShotTests(unittest.TestCase):
         self.laser.arm_single_shot.assert_not_called()
         self.scope.timed_ttl_window.assert_not_called()
         self.scope.stop.assert_called_once_with()
+
+    def test_wavegen_shutdown_failure_survives_secondary_scope_stop_error(self):
+        self.scope.timed_ttl_window.side_effect = OSError('WaveGen OFF unconfirmed')
+        self.scope.stop.side_effect = OSError('Scope session blocked')
+        with self.assertLogs('lapis_control.workflows.laser_shot', 'ERROR'):
+            with self.assertRaisesRegex(OSError, 'WaveGen OFF unconfirmed'):
+                self.run_shot()
+        self.laser.turn_off.assert_called_once()
+        self.scope.timed_ttl_window.assert_called_once()
+        self.scope.read_waveforms.assert_not_called()
 
     def test_changed_bender_blocks_trigger(self):
         check = Mock(side_effect=[{'electrodes': {'p0': {'enabled': True,'target_v': 15}}},

@@ -18,8 +18,10 @@ Der automatische Test `python -m unittest discover -s src/lapis_control/devices/
 
 ## Installation unter Windows
 
-Die Desktop-Anwendung bietet zusätzlich einen getrennten WaveGen-Versuch mit
-zeitbegrenzter periodischer Ausgabe und anschließender Zählerprüfung. Für eine
+Die Desktop-Anwendung verwendet im WaveGen-Modus die im Scope-Notebook unter 9c
+erprobten 0–5-V-Pulse mit 20 µs bei 2 Hz. Sie schaltet WaveGen auf die erste
+Rückmeldung des gewählten Scope-Triggers aus, schaltet den Laser aus und prüft
+den Kopfzähler auf genau einen zusätzlichen Puls. Für eine
 hardwareseitig begrenzte Einzelausgabe steht der Modus mit externer Quelle zur
 Verfügung. Die gespeicherten Ergebnisse dieses Notebooks stammen aus dem
 extern ausgelösten Versuch. [Desktop-Bedienung](../../../../README.md#am-arbeitsplatz)

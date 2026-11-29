@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import logging
 import math
 from threading import Event
 import time
@@ -10,8 +11,12 @@ from lapis_control.devices.laser.flare_nx import FlareNx, SystemStatus
 from lapis_control.devices.oscilloscope.keysight_dsox1204g import KeysightDSOX1204G
 from .measurement import Measurement, ScopeSetup
 
-MAX_GATE_S = 8.0
+WAVEGEN_FREQUENCY_HZ = 2.0
+WAVEGEN_PULSE_WIDTH_S = 20e-6
+# Allow the observed one-period startup plus half a period for detection.
+MAX_GATE_S = 1.5 / WAVEGEN_FREQUENCY_HZ
 DEFAULT_ARM_TIMEOUT_S = 15.0
+log = logging.getLogger(__name__)
 
 class ShotTraceError(RuntimeError):
     """One physical pulse was counted, but its trace could not be returned."""
@@ -67,8 +72,8 @@ def acquire_shot(laser: FlareNx, scope: KeysightDSOX1204G | None, setup: ScopeSe
                  bender_check: Callable[[], dict] | None = None) -> tuple[int, Measurement | None]:
     """Use one operator arm per attempt. load=None selects an external single-pulse source.
 
-    A timed WaveGen window aims for one pulse; the counter verifies the actual
-    result after confirmed OFF. Never repeat ON or reuse a previously armed trace.
+    WaveGen runs until the scope reports its first trigger or the time limit
+    expires. The laser counter verifies the physical result after confirmed OFF.
     """
     if not math.isfinite(arm_timeout_s) or arm_timeout_s <= 0:
         raise ValueError('Arming timeout must be positive and finite.')
@@ -100,7 +105,8 @@ def acquire_shot(laser: FlareNx, scope: KeysightDSOX1204G | None, setup: ScopeSe
                 raise RuntimeError('WaveGen is running. Switch it off before arming.')
             setup.apply(scope)
             if load is not None:
-                scope.configure_ttl(load=load, low_v=0, high_v=5, frequency_hz=0.1, pulse_width_s=50e-6)
+                scope.configure_ttl(load=load, low_v=0, high_v=5, frequency_hz=WAVEGEN_FREQUENCY_HZ,
+                                    pulse_width_s=WAVEGEN_PULSE_WIDTH_S)
         laser.configure_single_shot()
         check_cancel(cancel)
         if scope is not None:
@@ -143,10 +149,15 @@ def acquire_shot(laser: FlareNx, scope: KeysightDSOX1204G | None, setup: ScopeSe
                 raise ShotTraceError(after) from exc
             measurement.metadata['trigger_source'] = 'external' if load is None else 'wavegen'
             if load is not None:
-                measurement.metadata['gate_limit_s'] = MAX_GATE_S
+                measurement.metadata.update(gate_limit_s=MAX_GATE_S, wavegen_frequency_hz=WAVEGEN_FREQUENCY_HZ,
+                                            wavegen_pulse_width_s=WAVEGEN_PULSE_WIDTH_S)
             if electrode_checks:
                 measurement.metadata['bender_checks'] = electrode_checks
         return after, measurement
-    finally:
+    except BaseException:
         if pending:
-            scope.stop()
+            try:
+                scope.stop()
+            except Exception:
+                log.exception('Scope STOP also failed while ending the shot.')
+        raise

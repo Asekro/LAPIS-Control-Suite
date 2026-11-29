@@ -24,7 +24,8 @@ class Instrument:
         self.values={
             '*IDN?':'KEYSIGHT TECHNOLOGIES,DSOX1204G,MY12345678,02.12.0000',
             ':ACQuire:TYPE?':'NORM', ':ACQuire:MODE?':'RTIM', ':TIMebase:MODE?':'MAIN',
-            ':OPERegister:CONDition?':'0', ':TER?':'0', ':AER?':'0', '*OPC?':'1',
+            ':OPERegister:CONDition?':'0', ':TER?':'0', ':AER?':'0', '*OPC?':'1', '*STB?':'0',
+            ':CALibrate:OUTPut?':'OFF', ':ACQuire:POINts?':'1000000',
             ':SYSTem:ERRor?':'0,"No error"', ':WGEN:OUTPut?':'0', ':WGEN:FUNCtion?':'PULS',
             ':WGEN:OUTPut:LOAD?':'ONEM', ':WGEN:OUTPut:POLarity?':'NORM',
             ':WGEN:MODulation:STATe?':'0', ':WGEN:MODulation:NOISe?':'0',
@@ -50,6 +51,9 @@ class Instrument:
         elif command.startswith(':WGEN:OUTPut '):
             self.values[':WGEN:OUTPut?']='1' if command.endswith(('1','ON')) else '0'
             if self.fail_enable and self.values[':WGEN:OUTPut?']=='1': self.timeout_error()
+        elif command.startswith((':WGEN:FREQuency ', ':WGEN:FUNCtion:PULSe:WIDTh ')):
+            key, value = command.split()
+            self.values[key+'?'] = value
         return len(command)
     @staticmethod
     def timeout_error():
@@ -201,6 +205,18 @@ class DriverTests(unittest.TestCase):
         self.inst.values[':ACQuire:TYPE?']='AVER'; self.scope.read_waveform(1)
         self.assertIn(':WAVeform:POINts:MODE NORMAL',self.inst.commands)
         self.assertIn(':WAVeform:POINts 1000',self.inst.commands)
+
+    def test_raw_download_respects_requested_and_available_depth(self):
+        for requested, available, expected in ((2_000_000, 1_000_000, '1000000'),
+                                               (2_000_000, 2_000_000, '2000000'),
+                                               (10_000, 1_000_000, '10000'),
+                                               (1_000_000, 96_000, 'RAW')):
+            with self.subTest(requested=requested, available=available):
+                self.inst.commands.clear()
+                self.inst.values[':ACQuire:POINts?'] = str(available)
+                self.scope.read_waveform(1, points=requested, stop=False)
+                commands = [c for c in self.inst.commands if c.startswith(':WAVeform:POINts ')]
+                self.assertEqual(commands, [f':WAVeform:POINts {expected}'])
     def test_single_clears_old_event(self):
         self.inst.values[':TER?']='1'; self.scope.arm_single()
         self.scope.wait_until_armed(); self.scope.wait_for_single(timeout_s=.1,poll_s=.001)
@@ -277,14 +293,92 @@ class DriverTests(unittest.TestCase):
         self.scope.configure_ttl(load='HIGHZ')
         self.scope.arm_single()
         self.inst.values[':OPERegister:CONDition?'] = '8'
+        self.inst.values['*STB?'] = '1'
         self.inst.commands.clear()
         self.assertTrue(self.scope.timed_ttl_window(0.2, Event()))
         on = self.inst.commands.index(':WGEN:OUTPut 1')
-        self.assertEqual(self.inst.commands[on:on+5], [':WGEN:OUTPut 1', ':WGEN:OUTPut?', ':TER?',
+        self.assertEqual(self.inst.commands[on:on+5], [':WGEN:OUTPut 1', ':WGEN:OUTPut?', '*STB?',
                                                       ':WGEN:OUTPut OFF', ':WGEN:OUTPut?'])
         self.inst.values[':OPERegister:CONDition?'] = '0'
         self.scope.wait_for_single()
         self.assertEqual(self.inst.timeout, 5000)
+        self.assertEqual(self.inst.values[':WGEN:OUTPut?'], '0')
+
+    def test_9c_edge_after_first_period_stops_output_with_event_still_available(self):
+        self.scope.configure_ttl(load='HIGHZ', frequency_hz=2, pulse_width_s=20e-6)
+        self.scope.arm_single()
+        self.scope.wait_until_armed()
+        self.inst.values.update({':OPERegister:CONDition?': '8', ':TER?': '0', '*STB?': '128'})
+        cancel = Event()
+        now = 0.0
+
+        def advance(delay):
+            nonlocal now
+            now += delay
+            if now >= 0.545:
+                self.inst.values.update({'*STB?': '129', ':TER?': '1', ':OPERegister:CONDition?': '0'})
+
+        with (patch('lapis_control.devices.oscilloscope.keysight_dsox1204g.time.monotonic', side_effect=lambda: now),
+              patch.object(cancel, 'wait', side_effect=advance)):
+            self.assertTrue(self.scope.timed_ttl_window(.75, cancel))
+        self.assertLess(now, .551)
+        on = self.inst.commands.index(':WGEN:OUTPut 1')
+        off = self.inst.commands.index(':WGEN:OUTPut OFF', on)
+        self.assertNotIn(':TER?', self.inst.commands[on:off])
+        self.assertEqual(self.inst.commands[off-1:off+2], ['*STB?', ':WGEN:OUTPut OFF', ':WGEN:OUTPut?'])
+        self.scope.wait_for_single()
+        self.assertIn(':TER?', self.inst.commands[off:])
+        self.assertEqual(self.inst.commands.count(':WGEN:OUTPut 1'), 1)
+
+    def test_changed_gen_out_routing_blocks_wavegen(self):
+        self.scope.configure_ttl(load='HIGHZ', frequency_hz=2, pulse_width_s=20e-6)
+        self.scope.arm_single()
+        self.inst.values[':CALibrate:OUTPut?'] = 'TRIG'
+        with self.assertRaisesRegex(ScopeError, 'Gen Out'):
+            self.scope.timed_ttl_window(.75, Event())
+        self.assertNotIn(':WGEN:OUTPut 1', self.inst.commands)
+
+    def test_abort_during_trigger_poll_requests_off(self):
+        self.scope.configure_ttl(load='HIGHZ', frequency_hz=2, pulse_width_s=20e-6)
+        self.scope.arm_single()
+        self.inst.values[':OPERegister:CONDition?'] = '8'
+        cancel = Event()
+        with patch.object(cancel, 'wait', side_effect=lambda _: cancel.set()):
+            self.assertFalse(self.scope.timed_ttl_window(.75, cancel))
+        self.assertEqual(self.inst.commands.count('*STB?'), 1)
+        self.assertEqual(self.inst.values[':WGEN:OUTPut?'], '0')
+
+    def test_trigger_report_arriving_after_arm_deadline_is_not_accepted(self):
+        self.scope.configure_ttl(load='HIGHZ', frequency_hz=2, pulse_width_s=20e-6)
+        self.scope.arm_single()
+        self.inst.values[':OPERegister:CONDition?'] = '8'
+        query = self.inst.query
+        with patch('lapis_control.devices.oscilloscope.keysight_dsox1204g.time.monotonic', return_value=0) as clock:
+            def late_status(command):
+                if command == '*STB?':
+                    clock.return_value = .12
+                    self.inst.values['*STB?'] = '1'
+                return query(command)
+
+            with patch.object(self.inst, 'query', side_effect=late_status):
+                self.assertFalse(self.scope.timed_ttl_window(.75, Event(), deadline=.1))
+        self.assertEqual(self.inst.values[':WGEN:OUTPut?'], '0')
+
+    def test_late_off_is_measured_from_detected_edge(self):
+        self.scope.configure_ttl(load='HIGHZ', frequency_hz=2, pulse_width_s=20e-6)
+        self.scope.arm_single()
+        self.inst.values.update({':OPERegister:CONDition?': '8', '*STB?': '1'})
+        write = self.inst.write
+        with patch('lapis_control.devices.oscilloscope.keysight_dsox1204g.time.monotonic', return_value=0) as clock:
+            def delayed_off(command):
+                if command == ':WGEN:OUTPut OFF':
+                    clock.return_value = .51
+                return write(command)
+
+            with patch.object(self.inst, 'write', side_effect=delayed_off):
+                with self.assertRaisesRegex(ScopeError, 'period or more after the trigger'):
+                    self.scope.timed_ttl_window(.75, Event())
+        self.assertEqual(self.inst.commands.count(':WGEN:OUTPut 1'), 1)
         self.assertEqual(self.inst.values[':WGEN:OUTPut?'], '0')
 
     def test_timed_window_cancel_deadline_and_lost_enable_ack(self):

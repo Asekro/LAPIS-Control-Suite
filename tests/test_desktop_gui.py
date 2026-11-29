@@ -41,14 +41,13 @@ class AcquisitionInstrument(Instrument):
         size = super().write(command)
         if command == ':SINGle':
             self.values[':TER?'] = '0'
+            self.values['*STB?'] = '0'
             self.values[':OPERegister:CONDition?'] = '40'
         elif command == ':WGEN:OUTPut 1':
             self.counter += 1
             self.values[':TER?'] = '1'
+            self.values['*STB?'] = '1'
             self.values[':OPERegister:CONDition?'] = '0'
-        elif command.startswith((':WGEN:FREQuency ', ':WGEN:FUNCtion:PULSe:WIDTh ')):
-            key, value = command.split()
-            self.values[key+'?'] = value
         return size
 
     def query(self, command):
@@ -342,7 +341,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.enabled)
         self.assertFalse(self.w.scope.single.isEnabled())
         for command in (':WGEN:OUTPut:LOAD ONEMeg', ':WGEN:FUNCtion PULSe', ':WGEN:VOLTage 5',
-                        ':WGEN:VOLTage:OFFSet 2.5', ':WGEN:FUNCtion:PULSe:WIDTh 5e-05'):
+                        ':WGEN:VOLTage:OFFSet 2.5', ':WGEN:FREQuency 2', ':WGEN:FUNCtion:PULSe:WIDTh 2e-05'):
             self.assertIn(command, self.inst.commands)
         self.assertNotIn(':WGEN:OUTPut:LOAD FIFTy', self.inst.commands)
         self.assertNotIn(':WGEN:OUTPut 1', self.inst.commands)

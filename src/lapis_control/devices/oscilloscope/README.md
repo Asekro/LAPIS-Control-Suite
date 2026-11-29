@@ -9,14 +9,14 @@ WaveGen-Konfiguration und Ein-/Ausschalten am Gerät erfolgreich geprüft.
 28 Offline-Regressionstests ergänzen die Hardwaretests. Messwerte und verbleibende
 Grenzen stehen in [VALIDIERUNG.md](VALIDIERUNG.md).
 
-Die Desktop-Anwendung verwendet `timed_ttl_window()` für ein zeitbegrenztes
-WaveGen-Fenster. Vor dem Einschalten prüft der Treiber die zurückgelesenen
-Parameter. Beim ersten frischen Triggerereignis fordert er AUS an und bewahrt
-das Ereignis für die anschließende Single-Prüfung auf. Die zusätzliche
-Abschaltfrist schließt die Zeit für die Einschaltbestätigung ein.
-Die tatsächlich registrierte Pulszahl liefert anschließend der Laser.
-Die zeitliche Begrenzung wurde offline getestet. Bedienung, Kurvenexport und
-Auswertung sind in der [Projektanleitung](../../../../README.md#am-arbeitsplatz) beschrieben.
+Die Desktop-Anwendung verwendet den in Punkt 9c erprobten WaveGen-Pulsmodus mit
+2 Hz und 20 µs. `timed_ttl_window()` prüft die Belegung von Gen Out und die
+Generatorparameter. Sobald Bit 0 von `*STB?` gesetzt ist, fordert der Treiber AUS an.
+Die Pollpause beträgt bis zu 5 ms. Das Triggerereignis in `:TER?` steht auch nach
+der Statusabfrage für die anschließende Prüfung der Einzelaufnahme zur Verfügung.
+Ohne Rückmeldung endet das Warten im Laserablauf nach 750 ms ab dem Einschaltbefehl
+oder bei Ablauf der Scharfstellzeit. Die tatsächliche Pulszahl liefert der Laser
+nach bestätigtem AUS. [Statusbyte im Keysight-Programmierhandbuch, S. 138](https://www.keysight.com/am/en/assets/9018-07747/programming-guides/9018-07747.pdf#page=138) · [Bedienung der Desktop-Anwendung](../../../../README.md#am-arbeitsplatz)
 
 Beim Scharfstellen wartet der Laser-Tab auf die Bereitschaft der neuen
 Single-Aufnahme (`:AER?`). Das Lesen löscht dieses Ereignis. Direkt vor der
@@ -64,9 +64,9 @@ wählen. Nach Änderungen an Python-Dateien den Kernel neu starten.
 
 ## Tests im Notebook
 
-Aufbau: **Gen Out → CH1**, Flankentrigger auf CH1. Das eingebaute WaveGen liefert
-die Pulse; ein separater externer Trigger ist nicht erforderlich. Das Notebook
-verwendet CH1, 0–5 V und 20 µs. `HIGHZ` gilt für den direkten 1-MΩ-Eingang ohne
+Für die elektrischen Tests **Gen Out direkt mit CH1** verbinden und die Lasertriggerleitung abziehen.
+Die WaveGen-Tests verwenden 0–5 V und 20 µs. Punkt 9b prüft eine alternative Quelle an
+derselben Buchse und misst deren tatsächliche Pulsbreite. `HIGHZ` gilt für den direkten 1-MΩ-Eingang ohne
 externen 50-Ω-Abschluss; CH1 mit Tastkopffaktor 1 und DC-Kopplung verwenden.
 
 | Punkt | Inhalt |
@@ -78,6 +78,8 @@ externen 50-Ω-Abschluss; CH1 mit Tastkopffaktor 1 und DC-Kopplung verwenden.
 | 7 | Neue Single-Aufnahme mit dem WaveGen-Signal auf CH1 |
 | 8 | WaveGen konfigurieren und zurücklesen, Ausgang bleibt aus |
 | 9 | WaveGen für zwei Sekunden einschalten, danach ausschalten |
+| 9b | Gen Out als Triggerausgang testen. Eine Einzelaufnahme per Force anfordern und Flanken, Pegel und Breite an CH1 messen |
+| 9c | WaveGen mit 20 µs und 2 Hz nach der ersten CH1-Flanke abschalten und im aufgezeichneten Zeitfenster die Pulse zählen |
 | 10 | Offline-Regressionstests aus `tests/` |
 
 Die Freigaben stehen für einen neuen Durchlauf auf `False`; gespeicherte Ausgaben
@@ -175,8 +177,9 @@ und stoppt die Aufnahme; nach I/O-Fehlern erfolgt keine automatische Wiederholun
 - Bei Kabelverlust oder hartem Prozessabbruch kann WaveGen weiterlaufen.
   `finally` und `close()` sind Abschaltversuche, kein Hardware-Watchdog.
 - WORD, BYTE und ASCII werden unterstützt. WORD-Übertragung bedeutet keine
-  16-Bit-ADC-Auflösung. Tatsächliche Punktzahl und Zeitachse kommen aus der Preamble;
-  die angeforderte Punktzahl ist keine Garantie. AVERAGE nutzt höchstens angeforderte
+  16-Bit-ADC-Auflösung. Bei RAW begrenzt der Treiber die angeforderte Punktzahl auf
+  die mit `:ACQuire:POINts?` ausgelesene Speichertiefe. Tatsächliche Punktzahl und
+  Zeitachse kommen aus der Preamble. AVERAGE nutzt höchstens angeforderte
   1000 Punkte; Peak-Detect und segmentierte Aufnahmen werden nicht unterstützt.
 - Rohcode 0 markiert fehlende Werte, 1 bzw. der Maximalcode Clipping. ASCII enthält
   keine gleichwertigen Clipping-Markierungen. TTL-Auswertung in 6b nutzt eine feste
