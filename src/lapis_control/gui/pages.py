@@ -183,8 +183,6 @@ class LaserPage(InstrumentPage):
         self.arm_timeout.setSuffix(' s')
         self.arm_timeout.setToolTip('Zeit ab bestätigter Laserfreigabe bis zur automatischen Abschaltung.')
         shot.box.addLayout(fields([('Triggerquelle', self.source), ('Scharfstellzeit', self.arm_timeout)], 2))
-        self.hint = label('', 'muted', wrap=True)
-        shot.box.addWidget(self.hint)
         self.phase = label('Laser nicht scharfgestellt', 'title', wrap=True)
         self.arm = button('Scharfstellen', 'primary')
         self.fire = button('TTL auslösen', 'primary')

@@ -889,11 +889,6 @@ class MainWindow(QMainWindow):
         self.shot_stop.setEnabled(not self.closing)
         self.profile_button.setEnabled(not (self.closing or shot or regulating))
         timed = self.laser.source.currentIndex() == 0
-        self.laser.hint.setText(
-            'Interlock im Labor schließen. WaveGen ist auf Rechteckpulse von 0 bis 5 V eingestellt, '
-            '50 µs breit bei 0,1 Hz. Der PC fordert AUS beim ersten Scope-Trigger oder nach maximal 8 s an. '
-            'Der Kopfzähler prüft die Pulszahl.'
-            if timed else 'Interlock im Labor schließen. Nach dem Scharfstellen einen externen Einzelpuls zuführen. Ein verbundenes Scope zeichnet mit den gewählten Kanaleinstellungen auf.')
         self.laser.source.setEnabled(not shot and not self.closing)
         self.laser.arm_timeout.setEnabled(not shot and not self.closing)
         self.laser.arm.setEnabled(self.can_arm())
