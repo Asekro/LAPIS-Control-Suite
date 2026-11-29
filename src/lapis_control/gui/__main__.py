@@ -5,11 +5,11 @@ from pathlib import Path
 import sys
 import tempfile
 
-from PySide6.QtCore import QLocale, QTranslator, QLibraryInfo, QStandardPaths
+from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QApplication
 
 from .diagnostics import session_log
-from .widgets import set_style
+from .i18n import msg
 from .window import MainWindow
 
 
@@ -20,12 +20,6 @@ def main() -> int:
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
     app.setApplicationName('LAPIS Control Suite')
-    QLocale.setDefault(QLocale(QLocale.Language.German))
-    translator = QTranslator(app)
-    if translator.load(QLocale(), 'qtbase', '_', QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
-        app.installTranslator(translator)
-    local = Path('config/devices.local.json')
-    config = args.config or (local if local.is_file() else None)
     directory = args.log_dir or Path(QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.AppLocalDataLocation)) / 'logs'
     with ExitStack() as stack:
@@ -37,12 +31,11 @@ def main() -> int:
                 break
             except OSError as exc:
                 errors.append(f'{candidate} · {exc}')
-        set_style(app)
-        window = MainWindow(config, log_path=log_path)
+        window = MainWindow(args.config, log_path=log_path)
         if errors:
-            message = 'Logdatei konnte hier nicht angelegt werden · ' + ' / '.join(errors)
+            message = msg('Logdatei konnte hier nicht angelegt werden · {}', ' / '.join(errors))
             if log_path:
-                message += f' · Protokollierung unter {log_path}'
+                message = msg('{} · Protokollierung unter {}', message, log_path)
             window.notice(message, problem=True)
         window.show()
         return app.exec()

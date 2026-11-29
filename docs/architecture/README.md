@@ -17,6 +17,7 @@ angenommene Entscheidung, nicht die vollständige Umsetzung sämtlicher Funktion
 | [007](ADR-007-driver-lifecycle-and-protocol-settings.md) | `connect()`/`close()`, feste Protokollwerte | Präzisiert 002; ersetzt die freie Baudratenwahl aus 005 |
 | [008](ADR-008-central-communication-configuration.md) | Zentrale, validierte Kommunikationskonfiguration | Ergänzt 005 und 007; einstellbare Laser-Timeouts |
 | [009](ADR-009-adjustable-configuration.md) | Nur einstellbare Werte in der Konfigurationsvorlage | Ersetzt die Pflicht zu festen Protokollfeldern aus 008 |
+| [010](ADR-010-desktop-station-setup.md) | Automatische Startkonfiguration des LAPIS-Arbeitsplatzes | Ergänzt 008 um die Dateiauswahl der GUI |
 
 Die [Bewertung](review-2026-11-18.md) enthält Anwendungshinweise und offene Punkte
 für dieses Projekt; sie verändert die übernommenen ADR-Texte nicht.

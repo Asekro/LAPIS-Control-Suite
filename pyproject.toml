@@ -28,3 +28,6 @@ namespaces = false
 
 [tool.setuptools.package-data]
 "*" = ["*.md", "*.ipynb", "*.txt", "*.ps1"]
+
+[tool.setuptools.data-files]
+"share/lapis-control-suite/config" = ["config/devices.lapis.json"]

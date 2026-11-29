@@ -19,9 +19,10 @@ from lapis_control.devices.oscilloscope.tests.test_driver import Instrument, Man
 from lapis_control.devices.vacuum.edwards_tic import EdwardsTIC, EdwardsTicProtocolError
 
 try:
-    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtCore import QEvent, QPoint, QSettings, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog
+    from lapis_control.gui.device_setup import SetupEditor, startup_setup
     from lapis_control.gui.diagnostics import session_log
     from lapis_control.gui.window import MainWindow
 except ModuleNotFoundError as exc:
@@ -69,7 +70,10 @@ class DesktopTests(unittest.TestCase):
 
     def setUp(self):
         config = Path(__file__).resolve().parents[1]/'config'/'devices.example.json'
-        self.w = MainWindow(config)
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.preferences_path = str(Path(folder.name) / 'preferences.ini')
+        self.w = MainWindow(config, preferences=QSettings(self.preferences_path, QSettings.Format.IniFormat))
         self.w.timer.stop()
         self.inst = AcquisitionInstrument()
         self.w.devices['oscilloscope'] = KeysightDSOX1204G('TEST', resource_manager=Manager(self.inst))
@@ -123,7 +127,207 @@ class DesktopTests(unittest.TestCase):
         if self.w.isVisible():
             self.w.timer.start(10)
             self.wait_for(lambda: not self.w.isVisible())
+        self.w.deleteLater()
+        self.qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.qt.processEvents()
+
+    def test_navigation_and_file_shortcuts(self):
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        for digit, page in enumerate(('overview', 'data', 'vacuum', 'bender', 'laser', 'oscilloscope'), 1):
+            QTest.keyClick(self.w, getattr(Qt.Key, f'Key_{digit}'), ctrl)
+            self.assertEqual(self.w.selection, page)
+            self.assertTrue(self.w.nav[page].isChecked())
+        signal_name = self.w.scope.channels[0][1]
+        signal_name.setFocus()
+        QTest.keyClick(signal_name, Qt.Key.Key_Comma, ctrl)
+        self.assertEqual(self.w.selection, 'settings')
+        QTest.keyClick(self.w, Qt.Key.Key_Tab, ctrl)
+        self.assertEqual(self.w.selection, 'overview')
+        QTest.keyClick(self.w, Qt.Key.Key_Tab, ctrl | Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(self.w.selection, 'settings')
+        with patch.object(QFileDialog, 'getOpenFileName', return_value=('', '')) as open_file:
+            QTest.keyClick(self.w, Qt.Key.Key_O, ctrl)
+            open_file.assert_called_once()
+            self.w.data.open.setEnabled(False)
+            QTest.keyClick(self.w, Qt.Key.Key_O, ctrl)
+            open_file.assert_called_once()
+        with patch.object(QFileDialog, 'getSaveFileName') as save_file:
+            QTest.keyClick(self.w, Qt.Key.Key_S, ctrl)
+            save_file.assert_not_called()
+        self.assertFalse(self.inst.commands)
+
+    def test_device_setup_startup_and_selection(self):
+        folder = Path(self.preferences_path).parent
+        station = folder / 'devices.lapis.json'
+        station.write_bytes(self.w.station_path.read_bytes())
+        local = station.with_name('devices.local.json')
+        chosen = folder / 'custom.json'
+        chosen.write_text(json.dumps({'vacuum': {'port': 'TEST-TIC', 'communication':
+                          {'timeout_s': 2, 'write_timeout_s': 1}}}), encoding='utf-8')
+        previous_dir = Path.cwd()
+        os.chdir(folder)
+        self.addCleanup(os.chdir, previous_dir)
+        prefs = self.w.preferences
+        self.assertEqual(startup_setup(prefs, station), station)
+        local.write_bytes(station.read_bytes())
+        self.assertEqual(startup_setup(prefs, station), local)
+        with patch('lapis_control.gui.window.station_setup', return_value=station):
+            self.w.nav['settings'].click()
+            with patch.object(QFileDialog, 'getOpenFileName', return_value=(str(chosen), '')):
+                self.w.settings.choose_config.click()
+            self.assertEqual(self.w.settings.config_file.text(), str(chosen))
+            self.assertEqual(self.w.devices['vacuum'].port, 'TEST-TIC')
+            self.assertEqual(startup_setup(prefs, station), chosen)
+            bad = folder / 'invalid.json'
+            bad.write_text('{}', encoding='utf-8')
+            with (patch.object(QFileDialog, 'getOpenFileName', return_value=(str(bad), '')),
+                  self.assertLogs('lapis_control', 'ERROR')):
+                self.w.settings.choose_config.click()
+            self.assertEqual(self.w.config_path, chosen)
+            self.assertEqual(self.w.devices['vacuum'].port, 'TEST-TIC')
+            prefs.sync()
+            for override, expected in ((station, station), (None, chosen)):
+                window = MainWindow(override, preferences=QSettings(self.preferences_path, QSettings.Format.IniFormat))
+                try:
+                    self.assertEqual(window.config_path, expected)
+                    self.assertFalse(window.connected)
+                    self.assertTrue(window.devices)
+                    self.assertEqual(prefs.value('deviceConfigPath'), str(chosen))
+                finally:
+                    window.close()
+                    window.deleteLater()
+            chosen.unlink()
+            with self.assertLogs('lapis_control', 'ERROR'):
+                window = MainWindow(preferences=prefs)
+            try:
+                self.assertEqual(window.config_path, chosen)
+                self.assertFalse(window.devices)
+                self.assertIn(str(chosen), window.footer.text())
+                self.assertTrue(window.settings.choose_config.isEnabled())
+            finally:
+                window.close()
+                window.deleteLater()
+
+    def test_edit_station_copy_and_reject_invalid_changes(self):
+        station = self.w.station_path
+        original = station.read_bytes()
+        custom = Path(self.preferences_path).with_name('my-setup.json')
+        self.w.load_setup(station)
+        self.w.nav['settings'].click()
+
+        def save_copy():
+            dialog = self.qt.activeModalWidget()
+            try:
+                data = json.loads(dialog.editor.toPlainText())
+                data['vacuum']['port'] = 'TEST-NEW'
+                dialog.editor.setPlainText(json.dumps(data))
+                dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+            finally:
+                if dialog.isVisible():
+                    dialog.reject()
+
+        with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(custom), '')):
+            QTimer.singleShot(0, save_copy)
+            self.w.settings.edit_config.click()
+        self.assertEqual(station.read_bytes(), original)
+        self.assertEqual(self.w.config_path, custom)
+        self.assertEqual(self.w.preferences.value('deviceConfigPath'), str(custom))
+        self.assertEqual(self.w.devices['vacuum'].port, 'TEST-NEW')
+        self.assertFalse(self.w.connected)
+        contents = custom.read_text(encoding='utf-8')
+        dialog = SetupEditor(custom, contents, station, self.w)
+        for invalid in ('{', '{"vacuum": {}}'):
+            dialog.editor.setPlainText(invalid)
+            dialog.save()
+            self.assertTrue(dialog.error.text())
+            self.assertEqual(custom.read_text(encoding='utf-8'), contents)
+        dialog.editor.setPlainText(contents.replace('TEST-NEW', 'TEST-SECOND'))
+        dialog.save()
+        self.assertIn('TEST-SECOND', custom.read_text(encoding='utf-8'))
+        dialog.deleteLater()
+
+    def test_setup_controls_lock_while_connected(self):
+        self.connect('vacuum')
+        self.w.navigate('settings')
+        self.assertFalse(self.w.settings.choose_config.isEnabled())
+        self.assertFalse(self.w.settings.edit_config.isEnabled())
+        self.w.vacuum.connection.click()
+        self.idle()
+        self.assertTrue(self.w.settings.choose_config.isEnabled())
+        self.assertTrue(self.w.settings.edit_config.isEnabled())
+
+    def test_live_preferences_and_portable_profiles(self):
+        self.w.nav['settings'].click()
+        page = self.w.settings
+        self.assertTrue(self.w.dark)
+        self.assertEqual(page.language.currentData(), 'de')
+        self.w.scope.slope.setCurrentIndex(1)
+        self.w.scope.channels[0][1].setText('Messdaten')
+        profile = Path(self.preferences_path).with_name('profile.json')
+        self.w.profiles.save(profile)
+        german_profile = json.loads(profile.read_text(encoding='utf-8'))
+        page.language.setCurrentIndex(page.language.findData('en'))
+        self.assertEqual(self.w.title_label.text(), 'Settings')
+        self.assertEqual(self.w.laser.arm.text(), 'Arm')
+        self.assertEqual(self.w.scope.slope.currentText(), 'Falling')
+        self.assertEqual(self.w.scope.channels[0][1].text(), 'Messdaten')
+        self.assertEqual(self.w.profile_button.menu().actions()[0].text(), 'Load profile …')
+        self.assertIn('instruments configured', self.w.overview.events.item(0).text())
+        self.assertEqual(self.w.vacuum.gauge.accessibleName(), 'Gauge channel')
+        self.assertIn('automatic shutdown', self.w.laser.arm_timeout.toolTip())
+        self.assertEqual(self.w.laser.arm_timeout.locale().decimalPoint(), '.')
+        self.w.scope.slope.setCurrentIndex(0)
+        self.w.profiles.load(profile)
+        self.assertEqual(self.w.scope.slope.currentText(), 'Falling')
+        self.w.profiles.save(profile)
+        self.assertEqual(json.loads(profile.read_text(encoding='utf-8')), german_profile)
+
+        dark_color = self.qt.palette().window().color()
+        page.theme.setCurrentIndex(page.theme.findData('system'))
+        hints = self.qt.styleHints()
+        for scheme in (Qt.ColorScheme.Light, Qt.ColorScheme.Dark):
+            with patch.object(hints, 'colorScheme', return_value=scheme):
+                hints.colorSchemeChanged.emit(scheme)
+                self.assertEqual(self.w.dark, scheme == Qt.ColorScheme.Dark)
+        page.theme.setCurrentIndex(page.theme.findData('light'))
+        self.assertNotEqual(dark_color, self.qt.palette().window().color())
+        self.w.preferences.sync()
+        reopened = MainWindow(preferences=QSettings(self.preferences_path, QSettings.Format.IniFormat))
+        try:
+            self.assertEqual(reopened.settings.theme.currentData(), 'light')
+            self.assertEqual(reopened.settings.language.currentData(), 'en')
+            self.assertEqual(reopened.title_label.text(), 'Lab overview')
+        finally:
+            reopened.close()
+            reopened.deleteLater()
+
+    def test_language_change_preserves_active_shot_and_measurement(self):
+        self.prepare_shot()
+        deadline = self.w.arm_deadline
+        self.w.nav['settings'].click()
+        self.w.settings.language.setCurrentIndex(self.w.settings.language.findData('en'))
+        self.assertRegex(self.w.shot_message.text(), r'^Laser armed · \d+ s remaining$')
+        self.assertEqual(self.w.arm_deadline, deadline)
+        self.assertTrue(self.w.laser.fire.isEnabled())
+        self.assertNotIn(':WGEN:OUTPut 1', self.inst.commands)
+        self.w.laser.fire.click()
+        self.idle()
+        self.assertIn('Laser measurement', self.w.data.record.currentText())
+        self.assertIn('clipped', self.w.data.quality.text())
+        self.w.data.channel.setCurrentIndex(1)
+        record = self.w.data.measurement
+        self.w.data.plot.selection = span = slice(1, 3)
+        self.w.data.describe(span)
+        self.w.settings.language.setCurrentIndex(self.w.settings.language.findData('de'))
+        self.assertIs(self.w.data.measurement, record)
+        self.assertEqual(self.w.data.plot.selection, span)
+        self.assertEqual(self.w.data.channel.currentText(), 'CH2 · Detektor')
+        self.assertIn('Lasermessung', self.w.data.record.currentText())
+        self.assertIn('geclippt', self.w.data.quality.text())
+        self.assertIn(id(record), self.w.unsaved)
+        with patch.object(QFileDialog, 'getSaveFileName', return_value=('', '')) as save_file:
+            QTest.keyClick(self.w, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+            save_file.assert_called_once()
 
     def prepare_shot(self):
         self.connect('laser')

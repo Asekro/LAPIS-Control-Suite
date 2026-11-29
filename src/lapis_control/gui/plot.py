@@ -6,6 +6,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
+from .i18n import bind_text, tr
+
 
 class TracePlot(QWidget):
     range_changed = Signal(object)
@@ -21,9 +23,9 @@ class TracePlot(QWidget):
         self.bounds = (0., 1.)
         self.setMinimumHeight(137 if pressure else 245)
         self.setMouseTracking(True)
-        self.setAccessibleName('Druckverlauf' if pressure else 'Messkurve')
+        bind_text(self, 'Druckverlauf' if pressure else 'Messkurve', prop='accessibleName')
         if not pressure:
-            self.setToolTip('Zeitbereich mit der Maus aufziehen. Doppelklick zeigt die gesamte Kurve.')
+            bind_text(self, 'Zeitbereich mit der Maus aufziehen. Doppelklick zeigt die gesamte Kurve.', prop='toolTip')
 
     def set_data(self, x: np.ndarray, y: np.ndarray) -> None:
         self.x, self.y = x, y
@@ -119,7 +121,7 @@ class TracePlot(QWidget):
             p.drawPath(path)
         else:
             message = 'Warte auf Druckwerte' if self.pressure else 'Keine Messkurve geladen'
-            p.drawText(area, Qt.AlignmentFlag.AlignCenter, message if not x.size else 'Keine gültigen Messwerte')
+            p.drawText(area, Qt.AlignmentFlag.AlignCenter, tr(message if not x.size else 'Keine gültigen Messwerte'))
         if self.drag is not None:
             left, right = sorted((self.drag, self.pointer))
             p.fillRect(QRectF(left, area.top(), right-left, area.height()), QColor(93, 227, 208, 45))

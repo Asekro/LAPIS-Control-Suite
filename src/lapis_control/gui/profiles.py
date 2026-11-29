@@ -29,7 +29,7 @@ class Profiles:
         values = {}
         for name, w in self.fields.items():
             if isinstance(w, QComboBox):
-                values[name] = w.currentText()
+                values[name] = w.currentData()
             elif isinstance(w, QCheckBox):
                 values[name] = w.isChecked()
             elif isinstance(w, QLineEdit):
@@ -52,7 +52,7 @@ class Profiles:
         for name, w in self.fields.items():
             value = values[name]
             if isinstance(w, QComboBox):
-                valid = isinstance(value, str) and w.findText(value) >= 0
+                valid = isinstance(value, str) and w.findData(value) >= 0
             elif isinstance(w, QDoubleSpinBox):
                 valid = type(value) in (int, float) and math.isfinite(value) and w.minimum() <= value <= w.maximum()
             elif isinstance(w, QCheckBox):
@@ -64,7 +64,7 @@ class Profiles:
         for name, w in self.fields.items():
             value = values[name]
             if isinstance(w, QComboBox):
-                w.setCurrentText(value)
+                w.setCurrentIndex(w.findData(value))
             elif isinstance(w, QCheckBox):
                 w.setChecked(value)
             elif isinstance(w, QLineEdit):

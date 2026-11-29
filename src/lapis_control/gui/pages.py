@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QVBoxLayout, QWidget)
 
 from lapis_control.workflows.laser_shot import DEFAULT_ARM_TIMEOUT_S
 from lapis_control.workflows.measurement import ChannelSetup, Measurement, ScopeSetup, waveform_statistics
+from .i18n import LANGUAGES, bind_text, msg
 from .plot import TracePlot
+from .theme import THEMES
 from .widgets import Card, Details, button, combo, fields, icon, label, number, row
 
 
@@ -25,6 +28,38 @@ class Page(QWidget):
         self.box.setContentsMargins(2, 2, 8, 8)
         self.box.setSpacing(14)
         self.box.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+
+class SettingsPage(Page):
+    def __init__(self, theme: str, language: str) -> None:
+        super().__init__()
+        appearance = Card('Oberfläche')
+        self.theme = combo(THEMES)
+        self.language = combo(LANGUAGES)
+        self.theme.setCurrentIndex(self.theme.findData(theme))
+        self.language.setCurrentIndex(self.language.findData(language))
+        appearance.box.addLayout(fields([('Design', self.theme), ('Sprache', self.language)], 2))
+        self.box.addWidget(appearance)
+        setup = Card('Gerätekonfiguration')
+        self.config_file = label('', 'muted', wrap=True)
+        self.config_file.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.edit_config = button('Datei bearbeiten …')
+        self.choose_config = button('Andere Datei wählen …')
+        setup.box.addWidget(self.config_file)
+        setup.box.addLayout(row(self.edit_config, self.choose_config))
+        self.box.addWidget(setup)
+        shortcuts = Card('Tastenkürzel')
+        self.shortcuts = QGridLayout()
+        self.shortcuts.setColumnStretch(0, 1)
+        shortcuts.box.addLayout(self.shortcuts)
+        self.box.addWidget(shortcuts)
+
+    def add_shortcut(self, title: str, sequence: QKeySequence) -> None:
+        index = self.shortcuts.count() // 2
+        key = label('', 'keycap')
+        bind_text(key, sequence)
+        self.shortcuts.addWidget(label(title), index, 0)
+        self.shortcuts.addWidget(key, index, 1, Qt.AlignmentFlag.AlignRight)
 
 
 class PressureCard(Card):
@@ -129,7 +164,7 @@ class BenderPage(InstrumentPage):
         for i, key in enumerate(ELECTRODES, 1):
             positive = key.startswith('p')
             edit = number(15 if positive else -15, 0 if positive else -100, 100 if positive else 0)
-            edit.setAccessibleName(f'{key} Zielspannung')
+            bind_text(edit, msg('{} Zielspannung', key), prop='accessibleName')
             grid.addWidget(label(key.upper(), 'title'), i, 0)
             grid.addWidget(edit, i, 1)
             self.editors[key] = edit
@@ -181,7 +216,7 @@ class LaserPage(InstrumentPage):
         self.source = combo(['Oszilloskop · WaveGen', 'Externe Einzelpulsquelle'])
         self.arm_timeout = number(DEFAULT_ARM_TIMEOUT_S, 1, 60, digits=0)
         self.arm_timeout.setSuffix(' s')
-        self.arm_timeout.setToolTip('Zeit ab bestätigter Laserfreigabe bis zur automatischen Abschaltung.')
+        bind_text(self.arm_timeout, 'Zeit ab bestätigter Laserfreigabe bis zur automatischen Abschaltung.', prop='toolTip')
         shot.box.addLayout(fields([('Triggerquelle', self.source), ('Scharfstellzeit', self.arm_timeout)], 2))
         self.phase = label('Laser nicht scharfgestellt', 'title', wrap=True)
         self.arm = button('Scharfstellen', 'primary')
@@ -205,7 +240,7 @@ class ScopePage(InstrumentPage):
             enabled = QCheckBox(f'CH{ch}')
             enabled.setChecked(ch == 1)
             name = QLineEdit()
-            name.setPlaceholderText('Signalname')
+            bind_text(name, 'Signalname', prop='placeholderText')
             scale, offset = number(1, .001, 1000, 3, .1), number(0, -1000, 1000, 3, .1)
             probe = combo(['1', '10', '100', '1000'])
             coupling = combo(['DC', 'AC'])
@@ -243,11 +278,11 @@ class ScopePage(InstrumentPage):
 
     def setup(self) -> ScopeSetup:
         channels = tuple(ChannelSetup(i, enabled.isChecked(), name.text(), scale.value(), offset.value(),
-                                      float(probe.currentText()), coupling.currentText())
+                                      float(probe.currentData()), coupling.currentData())
                          for i, (enabled, name, scale, offset, probe, coupling) in enumerate(self.channels, 1))
         return ScopeSetup(channels, self.timebase.value()*1e-6, self.trigger.currentIndex()+1,
                           self.level.value(), ('POSITIVE', 'NEGATIVE')[self.slope.currentIndex()],
-                          int(self.points.currentText()), self.position.value()*1e-6,
+                          int(self.points.currentData()), self.position.value()*1e-6,
                           ('NORMAL', 'HRESOLUTION')[self.kind.currentIndex()])
 
 
@@ -299,8 +334,8 @@ class DataPage(Page):
         self.channel.clear()
         self.detail.clear()
         self.plot.clear()
-        self.summary.setText('Noch keine Messung')
-        self.quality.setText('—')
+        bind_text(self.summary, 'Noch keine Messung')
+        bind_text(self.quality, '—')
 
     def show_wave(self) -> None:
         if self.measurement and self.channel.currentData() is not None:
@@ -312,7 +347,12 @@ class DataPage(Page):
             return
         wave = self.measurement.traces[self.channel.currentData()]
         s = waveform_statistics(wave, span)
-        self.summary.setText('    ·    '.join(f'{title}  {s[key]:.5g} V' for key, title in
-                             [('minimum','Min'), ('maximum','Max'), ('peak_to_peak','Spitze–Spitze'),
-                              ('mean','Mittel'), ('rms','RMS')] if key in s) or 'Keine gültigen Werte')
-        self.quality.setText(f'{s["samples"]:,} Punkte   ·   {s["missing"]} fehlend   ·   {s["clipped"]} geclippt')
+        if 'minimum' in s:
+            summary = msg('Min  {:.5g} V    ·    Max  {:.5g} V    ·    Spitze–Spitze  {:.5g} V    ·    '
+                          'Mittel  {:.5g} V    ·    RMS  {:.5g} V',
+                          s['minimum'], s['maximum'], s['peak_to_peak'], s['mean'], s['rms'])
+            bind_text(self.summary, summary)
+        else:
+            bind_text(self.summary, 'Keine gültigen Werte')
+        bind_text(self.quality, msg('{:,} Punkte   ·   {} fehlend   ·   {} geclippt',
+                                    s['samples'], s['missing'], s['clipped']))

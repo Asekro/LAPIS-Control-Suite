@@ -140,16 +140,12 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def load_devices(path: str | Path) -> dict[str, Device]:
-    """Read a UTF-8 JSON file and construct only its listed, disconnected devices.
-
-    Missing files raise OSError; invalid contents raise ConfigurationError.
-    Ports, addresses, and physical wiring still require checking at the setup.
-    """
+def devices_from_json(contents: str) -> dict[str, Device]:
+    """Validate a setup and construct its disconnected devices."""
     try:
-        data = json.loads(Path(path).read_text(encoding='utf-8-sig'), object_pairs_hook=_unique_keys)
-    except (json.JSONDecodeError, UnicodeError) as exc:
-        raise ConfigurationError(f"Invalid setup file {path}: {exc}") from exc
+        data = json.loads(contents, object_pairs_hook=_unique_keys)
+    except json.JSONDecodeError as exc:
+        raise ConfigurationError(f"Invalid JSON: {exc}") from exc
     builders = {'bender': _build_bender, 'oscilloscope': _build_scope, 'laser': _build_laser,
                 'vacuum': _build_vacuum}
     if not isinstance(data, dict) or not data:
@@ -161,6 +157,15 @@ def load_devices(path: str | Path) -> dict[str, Device]:
     for name, settings in data.items():
         try:
             devices[name] = builders[name](settings)
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             raise ConfigurationError(f"{name}: {exc}") from exc
     return devices
+
+
+def load_devices(path: str | Path) -> dict[str, Device]:
+    """Read a UTF-8 setup file and construct only its listed, disconnected devices."""
+    try:
+        contents = Path(path).read_text(encoding='utf-8-sig')
+    except UnicodeError as exc:
+        raise ConfigurationError(f"Invalid setup file {path}: {exc}") from exc
+    return devices_from_json(contents)

@@ -1,13 +1,20 @@
 # Aufbau und Kommunikation konfigurieren
 
-`devices.example.json` hält Anschlussdaten und Kommunikationsparameter zentral
-fest. Eingetragen sind Bender COM12/COM11, der bisher getestete Scope und der
+`devices.lapis.json` enthält die Anschlussdaten und Kommunikationsparameter
+des LAPIS-Aufbaus. Eingetragen sind Bender COM12/COM11, der bisher getestete Scope und der
 Flare NX an COM10 mit USB-Handshake. Der Edwards TIC ist im aktuellen Aufbau
 an COM13 angeschlossen (Abschnitt `vacuum`).
 
-Für lokale Änderungen die Datei nach `devices.local.json` kopieren. Diese Kopie
-wird von Git ignoriert. Der Dateipfad wird ausdrücklich angegeben; es gibt keinen
-automatischen Rückfall auf die Beispieldatei.
+Die Desktop-Anwendung lädt die Datei beim Start. Eine über **Einstellungen →
+Gerätekonfiguration** gespeicherte oder gewählte JSON hat Vorrang. Ohne gespeicherte
+Auswahl berücksichtigt die GUI zuerst eine vorhandene `config/devices.local.json`.
+Mit `--config` lässt sich die Datei für die aktuelle Sitzung vorgeben.
+
+**Datei bearbeiten** öffnet den JSON-Editor. Beim Speichern prüft die Anwendung
+alle Geräteabschnitte und übernimmt die Änderungen. Beim Anpassen der mitgelieferten
+Datei wird eine eigene Kopie gespeichert. Der Name `devices.local.json` im
+Projektordner `config/` ist von Git ausgenommen. Als Vorlage für eigene Dateien
+steht weiterhin `devices.example.json` bereit.
 
 ```python
 from lapis_control.configuration import load_devices

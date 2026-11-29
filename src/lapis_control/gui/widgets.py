@@ -1,62 +1,17 @@
 """Shared visual components for the LAPIS desktop workspace."""
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from enum import IntFlag
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPainterPath, QPen, QPixmap, QWheelEvent
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QWheelEvent
+from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QTreeWidgetItemIterator, QVBoxLayout, QWidget)
 
-
-STYLE = """
-QWidget { color:#192945; font-size:13px; }
-QMainWindow, QScrollArea, QWidget#canvas { background:#f3f6fa; }
-QScrollArea { border:0; }
-QFrame#rail { background:#14243b; border:0; }
-QLabel#brand { color:white; font-size:25px; font-weight:700; letter-spacing:1px; }
-QLabel#railText { color:#becbde; }
-QLabel#railValue { color:#f3f7ff; font-size:19px; font-weight:600; }
-QLabel#section { color:#9aafc8; font-size:11px; font-weight:600; }
-QPushButton#nav { text-align:left; padding:9px 12px; border:0; background:transparent; color:#d1dceb; }
-QPushButton#nav:hover { background:#233851; }
-QPushButton#nav:checked { background:#2d486a; color:white; font-weight:600; }
-QFrame#card { background:white; border:1px solid #dce3ed; border-radius:12px; }
-QFrame#pressure { background:#172c43; border:0; border-radius:12px; }
-QLabel#light { color:#c4d4e5; }
-QLabel#pressureValue { color:#f2fbff; font-size:32px; font-weight:600; }
-QLabel#pageTitle { font-size:29px; font-weight:700; color:#14243b; }
-QLabel#title { font-size:16px; font-weight:600; }
-QLabel#value { font-size:21px; font-weight:600; }
-QLabel#muted { color:#566980; }
-QLabel#message { padding:7px 12px; border-top:1px solid #dce3ed; background:white; color:#43556b; }
-QLabel#problem { padding:7px 12px; background:#ffebdf; color:#802c11; }
-QPushButton { padding:7px 12px; background:white; border:1px solid #c8d3e0; border-radius:6px; font-weight:500; }
-QPushButton:hover { background:#edf2fa; border-color:#9cacc3; }
-QPushButton:pressed { background:#dbe6f6; }
-QPushButton#primary { background:#325ee3; color:white; border-color:#325ee3; font-weight:600; }
-QPushButton#primary:hover { background:#264ec4; }
-QPushButton#stop { color:#9c382a; border-color:#dab7af; }
-QPushButton:disabled, QPushButton#primary:disabled, QPushButton#stop:disabled {
-    color:#8896a9; background:#eef2f6; border-color:#dce3ed; }
-QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {
-    padding:5px 6px; background:#fbfcfe; border:1px solid #c7d2df; border-radius:5px; min-height:18px; }
-QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus { border-color:#446be0; }
-QTreeWidget, QListWidget { border:0; background:white; alternate-background-color:#f6f8fb; }
-QTreeWidget::item, QListWidget::item { padding:3px; }
-QHeaderView::section { background:#f4f7fb; color:#4f647c; padding:5px; border:0; }
-QToolTip { background:#192b42; color:white; border:0; padding:4px; }
-"""
-
-
-def set_style(app: QApplication) -> None:
-    app.setStyle('Fusion')
-    families = QFontDatabase.families()
-    font = next((f for f in ('Inter', 'Segoe UI') if f in families), app.font().family())
-    app.setFont(QFont(font, 10))
-    app.setStyleSheet(STYLE)
+from .i18n import Message, bind_text, render, tr
 
 
 def icon(name: str, color: str = '#91aed1', size: int = 24) -> QIcon:
@@ -97,6 +52,14 @@ def icon(name: str, color: str = '#91aed1', size: int = 24) -> QIcon:
     elif name == 'oscilloscope':
         p.drawRoundedRect(QRectF(2, 4, 20, 16), 3, 3)
         p.drawPolyline([QPointF(4,13), QPointF(8,13), QPointF(10,8), QPointF(13,16), QPointF(16,11), QPointF(20,11)])
+    elif name == 'settings':
+        p.translate(12, 12)
+        tooth = [QPointF(-2.6, -6.3), QPointF(-1.6, -6.8), QPointF(-1.4, -9), QPointF(1.4, -9),
+                 QPointF(1.6, -6.8), QPointF(2.6, -6.3)]
+        for _ in range(8):
+            p.drawPolyline(tooth)
+            p.rotate(45)
+        p.drawEllipse(QPointF(0, 0), 3, 3)
     else:
         for y, shift in [(5, 0), (10, 3), (15, 6)]:
             p.drawLine(4, y, 20-shift, y)
@@ -106,7 +69,8 @@ def icon(name: str, color: str = '#91aed1', size: int = 24) -> QIcon:
 
 
 def label(text: str, style: str = '', *, wrap: bool = False) -> QLabel:
-    widget = QLabel(text)
+    widget = QLabel()
+    bind_text(widget, text)
     widget.setTextFormat(Qt.TextFormat.PlainText)
     widget.setObjectName(style)
     widget.setWordWrap(wrap)
@@ -114,7 +78,8 @@ def label(text: str, style: str = '', *, wrap: bool = False) -> QLabel:
 
 
 def button(text: str, style: str = '') -> QPushButton:
-    widget = QPushButton(text)
+    widget = QPushButton()
+    bind_text(widget, text)
     widget.setObjectName(style)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     return widget
@@ -125,7 +90,27 @@ class _NumberInput(QDoubleSpinBox):
         event.ignore()
 
 
-class _ChoiceInput(QComboBox):
+class ChoiceInput(QComboBox):
+    caption_role = Qt.ItemDataRole.UserRole + 1
+
+    def __init__(self, values: Sequence[str] | Mapping[str, str]) -> None:
+        super().__init__()
+        choices = values.items() if isinstance(values, Mapping) else ((value, value) for value in values)
+        for key, caption in choices:
+            self.add_choice(caption, key)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def add_choice(self, caption: str | Message, value: object = None) -> None:
+        self.addItem(render(caption), value)
+        self.setItemData(self.count()-1, caption, self.caption_role)
+
+    def retranslate(self) -> None:
+        with QSignalBlocker(self):
+            for index in range(self.count()):
+                caption = self.itemData(index, self.caption_role)
+                if caption is not None:
+                    self.setItemText(index, render(caption))
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         event.ignore()
 
@@ -142,11 +127,8 @@ def number(value: float, low: float, high: float, digits: int = 2, step: float =
     return widget
 
 
-def combo(values: list[str]) -> QComboBox:
-    widget = _ChoiceInput()
-    widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-    widget.addItems(values)
-    return widget
+def combo(values: Sequence[str] | Mapping[str, str]) -> ChoiceInput:
+    return ChoiceInput(values)
 
 
 def row(*widgets: QWidget, stretch: bool = True) -> QHBoxLayout:
@@ -177,7 +159,7 @@ def fields(items: list[tuple[str, QWidget]], columns: int = 3) -> QGridLayout:
         y, x = divmod(i, columns)
         caption = label(title, 'muted')
         caption.setBuddy(widget)
-        widget.setAccessibleName(title)
+        bind_text(widget, title, prop='accessibleName')
         layout.addWidget(caption, 2*y, x)
         layout.addWidget(widget, 2*y+1, x)
     return layout
@@ -187,11 +169,23 @@ class Details(QTreeWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setColumnCount(2)
-        self.setHeaderLabels(['Parameter', 'Gerätewert'])
+        self.setHeaderLabels(['Parameter', tr('Gerätewert')])
         self.setAlternatingRowColors(True)
         self.setMinimumHeight(175)
         self.setColumnWidth(0, 240)
         self.header().setStretchLastSection(True)
+
+    def retranslate(self) -> None:
+        self.setHeaderLabels(['Parameter', tr('Gerätewert')])
+        items = QTreeWidgetItemIterator(self)
+        while item := items.value():
+            for col in (0, 1):
+                source = item.data(col, Qt.ItemDataRole.UserRole)
+                if source:
+                    item.setText(col, tr(source))
+                    if col == 1:
+                        item.setToolTip(col, item.text(col))
+            items += 1
 
     def display(self, data: dict) -> None:
         expanded = {self.topLevelItem(i).text(0) for i in range(self.topLevelItemCount())
@@ -202,6 +196,9 @@ class Details(QTreeWidget):
             if is_dataclass(value):
                 value = asdict(value)
             item = QTreeWidgetItem(parent, [str(key), ''])
+            if key in ('Gelesen um', 'Statusabfrage fehlgeschlagen'):
+                item.setData(0, Qt.ItemDataRole.UserRole, key)
+                item.setText(0, tr(key))
             if isinstance(value, dict):
                 for name, field in value.items():
                     add(item, name, field)
@@ -211,6 +208,8 @@ class Details(QTreeWidget):
                     value = f'0x{value:04X}  {value.name or ""}'
                 elif isinstance(value, bool):
                     value = 'Ja' if value else 'Nein'
+                    item.setData(1, Qt.ItemDataRole.UserRole, value)
+                    value = tr(value)
                 item.setText(1, '—' if value is None else str(value))
                 item.setToolTip(1, item.text(1))
 
