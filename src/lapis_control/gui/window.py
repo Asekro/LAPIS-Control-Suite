@@ -18,10 +18,11 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFileDialog,
 
 from lapis_control.configuration import Device, load_devices
 from lapis_control.devices.bender.iseg_nhs import ChannelStatus
+from lapis_control.devices.oscilloscope.keysight_dsox1204g import AcquisitionTimeout
 from lapis_control.devices.vacuum.edwards_tic import EdwardsTicError
 from lapis_control.workflows.bender_voltage import hold_bender_voltage, regulation_targets
 from lapis_control.workflows.laboratory import BenderControl, address, bender_status, capture, laser_status, pump_status
-from lapis_control.workflows.laser_shot import acquire_shot, ShotTraceError
+from lapis_control.workflows.laser_shot import acquire_shot
 from lapis_control.workflows.measurement import Measurement, export_csv, load_measurement, save_measurement
 from .device_setup import SetupEditor, startup_setup, station_setup
 from .i18n import LANGUAGES, Message, bind_text, msg, render, retranslate, set_language, tr
@@ -520,9 +521,10 @@ class MainWindow(QMainWindow):
             emission = 'EIN' if values['enabled'] else 'AUS'
             bind_text(p.interlock, interlock)
             bind_text(p.emission, emission)
-            bind_text(p.count, str(values['count']))
-            bind_text(self.overview.summaries[key], msg('Interlock {} · Laser {} · {} Pulse',
-                      msg(interlock.lower()), msg(emission), values['count']))
+            count = str(values['count']) if values['count'] is not None else msg('Unbekannt')
+            bind_text(p.count, count)
+            bind_text(self.overview.summaries[key], msg('Interlock {} · Laser {} · Kopfzähler {}',
+                      msg(interlock.lower()), msg(emission), count))
         elif key == 'bender':
             active = sum(bool(r.status & ChannelStatus.ON) for r in values['channels'].values())
             bind_text(self.overview.summaries[key], msg('{} von 4 Elektroden eingeschaltet · Stand {}', active, stamp))
@@ -744,40 +746,41 @@ class MainWindow(QMainWindow):
         arm_timeout_s = self.laser.arm_timeout.value()
         self.armed = False
         self.fire_request = fire = Event()
+        off_confirmed = Event()
         bind_text(self.laser.phase, 'Interlock, Trigger und Aufnahmebereitschaft werden geprüft …')
 
         def progress(stage: str) -> None:
+            if stage == 'disarmed':
+                off_confirmed.set()
             self.jobs.progress.emit('shot', (stage, time.monotonic() + arm_timeout_s))
 
-        def work(cancel: Event) -> tuple:
+        def work(cancel: Event) -> Measurement | None:
             return acquire_shot(laser, scope, setup, load=load, fire=fire, cancel=cancel,
                                 arm_timeout_s=arm_timeout_s, progress=progress,
                                 bender_check=(lambda: control.shot_snapshot(targets, tolerance, cancel)) if control else None)
 
-        def done(result: tuple) -> None:
+        def done(record: Measurement | None) -> None:
             self.armed = False
-            count, record = result
-            bind_text(self.laser.count, str(count))
             bind_text(self.laser.emission, 'AUS')
-            bind_text(self.laser.phase, 'Ein Puls bestätigt · Laser aus')
-            bind_text(self.overview.summaries['laser'], msg('Laser AUS · Kopfzähler {}', count))
-            if record:
+            if record is not None:
                 if pressure:
                     record.metadata['pressure_at_arm_request'] = pressure
                 self.add_record(record)
-            self.notice(msg('Ein Laserpuls bestätigt · Kopfzähler {} · Kurve übertragen.' if record else
-                            'Ein Laserpuls bestätigt · Kopfzähler {}.', count))
+                message = 'Scope-Trigger erfasst · Kurve übertragen · Laser aus'
+            else:
+                message = 'Externes Triggerfenster beendet · Laser aus'
+            bind_text(self.laser.phase, message)
+            bind_text(self.overview.summaries['laser'], message)
+            self.notice(message)
             self.next_read['laser'] = 0
 
         def failure(error: Exception) -> None:
             self.armed = False
-            if isinstance(error, ShotTraceError):
-                bind_text(self.laser.phase, 'Ein Puls bestätigt · Scope-Kurve fehlt')
-                bind_text(self.laser.count, str(error.count))
-                bind_text(self.laser.emission, 'AUS')
+            bind_text(self.laser.emission, 'AUS' if off_confirmed.is_set() else 'Prüfen')
+            if off_confirmed.is_set() and isinstance(error, AcquisitionTimeout):
+                bind_text(self.laser.phase, 'Laser aus · keine frische Scope-Aufnahme')
             else:
                 bind_text(self.laser.phase, msg('Versuch beendet · {}', error_text(error)))
-                bind_text(self.laser.emission, 'Prüfen')
             self.failed(tuple(k for k in keys if k in NAMES), error, 'Laser / Messung')
             self.next_read['laser'] = 0
 
@@ -787,7 +790,7 @@ class MainWindow(QMainWindow):
         if self.armed and self.jobs.running('shot') and time.monotonic() < self.arm_deadline:
             self.fire_request.set()
             self.armed = False
-            bind_text(self.laser.phase, 'Trigger angefordert · Pulsbestätigung ausstehend')
+            bind_text(self.laser.phase, 'TTL angefordert · warte auf Scope-Trigger')
             self.sync()
 
     def scope_action(self, action: str) -> None:
@@ -923,10 +926,11 @@ class MainWindow(QMainWindow):
                 bind_text(self.laser.emission, 'SCHARF')
                 bind_text(self.laser.interlock, 'Geschlossen')
                 bind_text(self.overview.summaries['laser'], 'Laser scharf · Triggerfenster offen')
-            else:
+            elif stage == 'disarmed':
                 self.armed = False
                 bind_text(self.laser.emission, 'AUS')
-                bind_text(self.laser.phase, 'Ein Puls bestätigt · Scope-Aufnahme wird geprüft')
+                bind_text(self.laser.phase, 'Laser AUS')
+                bind_text(self.overview.summaries['laser'], 'Laser AUS')
             self.sync()
 
     def _update_shot_message(self, now: float) -> None:

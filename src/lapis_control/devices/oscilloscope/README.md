@@ -15,8 +15,7 @@ Generatorparameter. Sobald Bit 0 von `*STB?` gesetzt ist, fordert der Treiber AU
 Die Pollpause beträgt bis zu 5 ms. Das Triggerereignis in `:TER?` steht auch nach
 der Statusabfrage für die anschließende Prüfung der Einzelaufnahme zur Verfügung.
 Ohne Rückmeldung endet das Warten im Laserablauf nach 750 ms ab dem Einschaltbefehl
-oder bei Ablauf der Scharfstellzeit. Die tatsächliche Pulszahl liefert der Laser
-nach bestätigtem AUS. [Statusbyte im Keysight-Programmierhandbuch, S. 138](https://www.keysight.com/am/en/assets/9018-07747/programming-guides/9018-07747.pdf#page=138) · [Bedienung der Desktop-Anwendung](../../../../README.md#am-arbeitsplatz)
+oder bei Ablauf der Scharfstellzeit. Für die Zeitmessung kann `on_timing` nach bestätigtem WaveGen-AUS die monotonen PC-Zeitstempel des Einschaltbefehls, der frischen Triggermeldung und der AUS-Quittung übernehmen. Bei ausbleibender fristgerechter Flanke ist der Triggerzeitstempel `None`. Für die externe Einzelpulsquelle hält `single_trigger_seen()` das frische Ereignis aus `:TER?` bis zur Prüfung der abgeschlossenen Aufnahme fest. [Statusbyte im Keysight-Programmierhandbuch, S. 138](https://www.keysight.com/am/en/assets/9018-07747/programming-guides/9018-07747.pdf#page=138) · [Bedienung der Desktop-Anwendung](../../../../README.md#am-arbeitsplatz)
 
 Beim Scharfstellen wartet der Laser-Tab auf die Bereitschaft der neuen
 Single-Aufnahme (`:AER?`). Das Lesen löscht dieses Ereignis. Direkt vor der
@@ -80,6 +79,7 @@ externen 50-Ω-Abschluss; CH1 mit Tastkopffaktor 1 und DC-Kopplung verwenden.
 | 9 | WaveGen für zwei Sekunden einschalten, danach ausschalten |
 | 9b | Gen Out als Triggerausgang testen. Eine Einzelaufnahme per Force anfordern und Flanken, Pegel und Breite an CH1 messen |
 | 9c | WaveGen mit 20 µs und 2 Hz nach der ersten CH1-Flanke abschalten und im aufgezeichneten Zeitfenster die Pulse zählen |
+| 9d | Verweis auf den Versuch zur Zeitmessung des Kopfzählers im Laser-Notebook |
 | 10 | Offline-Regressionstests aus `tests/` |
 
 Die Freigaben stehen für einen neuen Durchlauf auf `False`; gespeicherte Ausgaben

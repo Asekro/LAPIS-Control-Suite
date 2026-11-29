@@ -8,7 +8,7 @@ from threading import Event
 import time
 
 from lapis_control.devices.laser.flare_nx import FlareNx, SystemStatus
-from lapis_control.devices.oscilloscope.keysight_dsox1204g import KeysightDSOX1204G
+from lapis_control.devices.oscilloscope.keysight_dsox1204g import AcquisitionTimeout, KeysightDSOX1204G
 from .measurement import Measurement, ScopeSetup
 
 WAVEGEN_FREQUENCY_HZ = 2.0
@@ -18,62 +18,63 @@ MAX_GATE_S = 1.5 / WAVEGEN_FREQUENCY_HZ
 DEFAULT_ARM_TIMEOUT_S = 15.0
 log = logging.getLogger(__name__)
 
-class ShotTraceError(RuntimeError):
-    """One physical pulse was counted, but its trace could not be returned."""
-
-    def __init__(self, count: int) -> None:
-        self.count = count
-        super().__init__(f'One laser pulse confirmed (counter {count}); trace unavailable.')
-
 
 def check_cancel(cancel: Event) -> None:
     if cancel.is_set():
         raise InterruptedError('Operation cancelled.')
 
 
-def _check_armed(laser: FlareNx) -> None:
+def _check_armed(laser: FlareNx) -> SystemStatus:
     faults = laser.read_system_faults()
     status = laser.read_system_status()
     blocking = SystemStatus.FAULT | SystemStatus.WARM_UP | SystemStatus.TEMPERATURE_FAULT
     if faults or status & blocking or not laser.read_laser_enabled():
         raise RuntimeError(f'Laser permission lost (faults 0x{faults:08X}, status 0x{status:08X}).')
+    return status
 
 
 def _wait_for_trigger(laser: FlareNx, scope: KeysightDSOX1204G | None, timed: bool,
-                      before: int, fire: Event, cancel: Event, deadline: float,
+                      fire: Event, cancel: Event, deadline: float,
                       check_electrodes: Callable[[], None]) -> bool:
-    while True:
+    while time.monotonic() < deadline:
         check_cancel(cancel)
-        if time.monotonic() >= deadline:
-            raise TimeoutError('Arming window expired.')
-        _check_armed(laser)
-        delta = laser.read_pulse_count() - before
-        if delta:
+        status = _check_armed(laser)
+        check_cancel(cancel)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if scope is None:
+            triggered = bool(status & SystemStatus.TRIGGER_INPUT)
+        else:
+            triggered = scope.single_trigger_seen(timeout_s=min(remaining, 1.0))
+            if time.monotonic() >= deadline:
+                break
+        if triggered:
             if timed:
-                raise RuntimeError(f'Unexpected laser counter change before WaveGen start: {delta:+d}.')
+                raise RuntimeError('Scope triggered before the requested WaveGen start.')
             return True
-        if time.monotonic() >= deadline:
-            raise TimeoutError('Arming window expired.')
         if timed and fire.is_set():
             check_electrodes()
-            _check_armed(laser)
-            if laser.read_pulse_count() != before:
-                raise RuntimeError('External pulse detected before requested WaveGen start.')
-            if laser.read_system_status() & SystemStatus.TRIGGER_INPUT:
+            if _check_armed(laser) & SystemStatus.TRIGGER_INPUT:
                 raise RuntimeError('Trigger input is already active.')
             check_cancel(cancel)
             return scope.timed_ttl_window(MAX_GATE_S, cancel, deadline=deadline)
-        cancel.wait(0.1)
+        cancel.wait(min(0.1, max(0.0, deadline - time.monotonic())))
+    check_cancel(cancel)
+    if timed:
+        raise TimeoutError('Arming window expired before WaveGen start.')
+    return False
 
 
 def acquire_shot(laser: FlareNx, scope: KeysightDSOX1204G | None, setup: ScopeSetup, *,
                  load: str | None, fire: Event, cancel: Event,
                  progress: Callable[[str], None], arm_timeout_s: float = DEFAULT_ARM_TIMEOUT_S,
-                 bender_check: Callable[[], dict] | None = None) -> tuple[int, Measurement | None]:
+                 bender_check: Callable[[], dict] | None = None) -> Measurement | None:
     """Use one operator arm per attempt. load=None selects an external single-pulse source.
 
     WaveGen runs until the scope reports its first trigger or the time limit
-    expires. The laser counter verifies the physical result after confirmed OFF.
+    expires. After verified shutdown, return the fresh scope recording. Without a
+    scope an external arming window ends on observed trigger input or timeout.
     """
     if not math.isfinite(arm_timeout_s) or arm_timeout_s <= 0:
         raise ValueError('Arming timeout must be positive and finite.')
@@ -113,7 +114,6 @@ def acquire_shot(laser: FlareNx, scope: KeysightDSOX1204G | None, setup: ScopeSe
             pending = True
             scope.arm_single()
             scope.wait_until_armed(cancel=cancel)
-        before = laser.read_pulse_count()
         check_electrodes()
         if scope is not None:
             scope.require_untriggered_single()
@@ -122,38 +122,33 @@ def acquire_shot(laser: FlareNx, scope: KeysightDSOX1204G | None, setup: ScopeSe
             laser.arm_single_shot()
             deadline = time.monotonic() + arm_timeout_s
             progress('armed')
-            edge_seen = _wait_for_trigger(laser, scope, load is not None, before, fire, cancel,
+            edge_seen = _wait_for_trigger(laser, scope, load is not None, fire, cancel,
                                           deadline, check_electrodes)
         finally:
             # Independent serial connection, also attempted after a VISA failure.
             # The driver closes the port itself on ambiguous laser enable.
-            if laser.is_connected:
+            connected_at_shutdown = laser.is_connected
+            if connected_at_shutdown:
                 laser.turn_off()
-        after = laser.read_pulse_count()
-        delta = after - before
-        if cancel.is_set() and delta == 0:
-            raise InterruptedError('Trigger cancelled; laser OFF and zero pulses confirmed.')
-        if delta != 1:
-            raise RuntimeError(f'Unconfirmed single shot: {before} → {after} ({delta:+d} pulses).')
-        progress('confirmed')
-        measurement = None
-        if scope is not None:
-            try:
-                check_cancel(cancel)
-                if not edge_seen:
-                    raise TimeoutError('No fresh scope trigger inside the WaveGen window.')
-                scope.wait_for_single(cancel=cancel)
-                pending = False
-                measurement = Measurement.download(scope, setup, 'laser', stop=False, shot_counts=(before, after))
-            except Exception as exc:
-                raise ShotTraceError(after) from exc
-            measurement.metadata['trigger_source'] = 'external' if load is None else 'wavegen'
-            if load is not None:
-                measurement.metadata.update(gate_limit_s=MAX_GATE_S, wavegen_frequency_hz=WAVEGEN_FREQUENCY_HZ,
-                                            wavegen_pulse_width_s=WAVEGEN_PULSE_WIDTH_S)
-            if electrode_checks:
-                measurement.metadata['bender_checks'] = electrode_checks
-        return after, measurement
+                progress('disarmed')
+        if not connected_at_shutdown:
+            raise ConnectionError('Laser OFF unconfirmed because the laser disconnected.')
+        check_cancel(cancel)
+        if scope is None:
+            return None
+        if not edge_seen:
+            window = 'external arming' if load is None else 'WaveGen'
+            raise AcquisitionTimeout(f'No fresh scope trigger reported in the {window} window.')
+        scope.wait_for_single(cancel=cancel)
+        pending = False
+        measurement = Measurement.download(scope, setup, 'laser', stop=False)
+        measurement.metadata['trigger_source'] = 'external' if load is None else 'wavegen'
+        if load is not None:
+            measurement.metadata.update(gate_limit_s=MAX_GATE_S, wavegen_frequency_hz=WAVEGEN_FREQUENCY_HZ,
+                                        wavegen_pulse_width_s=WAVEGEN_PULSE_WIDTH_S)
+        if electrode_checks:
+            measurement.metadata['bender_checks'] = electrode_checks
+        return measurement
     except BaseException:
         if pending:
             try:

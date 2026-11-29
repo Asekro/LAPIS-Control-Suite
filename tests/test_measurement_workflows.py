@@ -10,7 +10,7 @@ import numpy as np
 
 from lapis_control.devices.laser.flare_nx import FlareNx, SystemFault, SystemStatus
 from lapis_control.devices.oscilloscope.keysight_dsox1204g import AcquisitionTimeout, KeysightDSOX1204G, Waveform
-from lapis_control.workflows.laser_shot import acquire_shot, ShotTraceError
+from lapis_control.workflows.laser_shot import acquire_shot
 from lapis_control.workflows.measurement import (ChannelSetup, Measurement, ScopeSetup, export_csv,
                                                 load_measurement, save_measurement, waveform_statistics)
 
@@ -35,20 +35,21 @@ class ShotTests(unittest.TestCase):
     def setUp(self):
         self.events = []
         self.fire, self.cancel = Event(), Event()
-        self.count = 500
         self.enabled = False
         self.laser = Mock(spec=FlareNx, is_connected=True)
         self.laser.read_system_faults.return_value = SystemFault(0)
         self.laser.read_remote_enabled.return_value = False
         self.laser.read_system_status.side_effect = lambda: SystemStatus.EMISSION if self.enabled else SystemStatus.STANDBY
         self.laser.read_laser_enabled.side_effect = lambda: self.enabled
-        self.laser.read_pulse_count.side_effect = lambda: self.count
+        self.laser.read_pulse_count.side_effect = AssertionError('Shot control queried the head pulse counter.')
+        self.addCleanup(self.laser.read_pulse_count.assert_not_called)
         self.laser.arm_single_shot.side_effect = lambda: self.switch(True)
         self.laser.turn_off.side_effect = lambda: self.switch(False)
         self.scope = Mock(spec=KeysightDSOX1204G, idn='DSOX1204G,TEST')
         self.scope.wavegen_state.return_value = {'output': False}
         self.scope.wait_until_armed.side_effect = lambda **kw: self.events.append('scope ready')
-        self.scope.timed_ttl_window.side_effect = lambda *a, **kw: self.pulses(1)
+        self.scope.single_trigger_seen.return_value = False
+        self.scope.timed_ttl_window.side_effect = self.gate
         self.scope.wait_for_single.side_effect = lambda **kw: self.events.append('fresh acquisition')
         self.scope.read_waveforms.return_value = traces()
         self.scope.status.return_value = {'idn': self.scope.idn}
@@ -57,9 +58,8 @@ class ShotTests(unittest.TestCase):
         self.enabled = enabled
         self.events.append('laser on' if enabled else 'laser off')
 
-    def pulses(self, count):
+    def gate(self, *args, **kwargs):
         self.assertTrue(self.enabled)
-        self.count += count
         self.events.append('gate')
         return True
 
@@ -72,11 +72,12 @@ class ShotTests(unittest.TestCase):
         options = dict(load='HIGHZ', cancel=self.cancel, fire=self.fire, progress=self.progress)
         return acquire_shot(self.laser, self.scope, scope_setup(), **{**options, **kwargs})
 
-    def test_one_click_confirms_counter_and_fresh_trace(self):
-        count, measurement = self.run_shot()
-        self.assertEqual(self.events, ['scope ready', 'laser on', 'armed', 'gate', 'laser off', 'confirmed', 'fresh acquisition'])
-        self.assertEqual(count, 501)
-        self.assertEqual(measurement.metadata['laser_counts'], (500, 501))
+    def test_one_click_records_fresh_trace_after_verified_shutdown(self):
+        measurement = self.run_shot()
+        self.assertEqual(self.events, ['scope ready', 'laser on', 'armed', 'gate', 'laser off',
+                                       'disarmed', 'fresh acquisition'])
+        self.assertNotIn('laser_counts', measurement.metadata)
+        self.assertEqual(measurement.metadata['trigger_source'], 'wavegen')
         self.assertEqual(measurement.labels, {1:'Signal 1', 2:'Signal 2'})
         self.scope.configure_ttl.assert_called_once_with(load='HIGHZ', low_v=0, high_v=5, frequency_hz=2,
                                                         pulse_width_s=20e-6)
@@ -84,17 +85,44 @@ class ShotTests(unittest.TestCase):
         self.assertEqual(measurement.metadata['gate_limit_s'], .75)
         self.scope.read_waveforms.assert_called_once_with((1, 2), points=10000, stop=False)
 
-    def test_zero_multiple_and_reversed_counts_never_succeed_or_retry(self):
-        for delta in (0, 3, -1):
-            with self.subTest(delta=delta):
-                self.scope.reset_mock()
-                self.scope.timed_ttl_window.side_effect = lambda *a, **kw: self.pulses(delta)
-                with self.assertRaisesRegex(RuntimeError, 'Unconfirmed single shot'):
-                    self.run_shot()
-                self.assertFalse(self.enabled)
-                self.scope.timed_ttl_window.assert_called_once()
-                self.scope.read_waveforms.assert_not_called()
-                self.scope.stop.assert_called_once()
+    def test_cancel_in_wavegen_window_disarms_without_downloading(self):
+        def cancel_gate(*args, **kwargs):
+            self.cancel.set()
+            return False
+
+        self.scope.timed_ttl_window.side_effect = cancel_gate
+        with self.assertRaises(InterruptedError):
+            self.run_shot()
+        self.assertFalse(self.enabled)
+        self.assertIn('disarmed', self.events)
+        self.scope.timed_ttl_window.assert_called_once()
+        self.scope.read_waveforms.assert_not_called()
+
+    def test_external_trigger_downloads_after_scope_event_without_wavegen(self):
+        self.scope.single_trigger_seen.side_effect = [False, True]
+        measurement = self.run_shot(load=None)
+        self.assertEqual(measurement.metadata['trigger_source'], 'external')
+        self.assertNotIn('laser_counts', measurement.metadata)
+        self.assertEqual(self.events[-3:], ['laser off', 'disarmed', 'fresh acquisition'])
+        self.scope.configure_ttl.assert_not_called()
+        self.scope.timed_ttl_window.assert_not_called()
+
+    def test_external_scope_report_after_deadline_cannot_yield_a_trace(self):
+        with patch('lapis_control.workflows.laser_shot.time') as clock:
+            clock.monotonic.return_value = 0.0
+
+            def late_trigger(*, timeout_s):
+                self.assertEqual(timeout_s, 1.0)
+                clock.monotonic.return_value = 1.1
+                return True
+
+            self.scope.single_trigger_seen.side_effect = late_trigger
+            with self.assertRaisesRegex(AcquisitionTimeout, 'external arming window'):
+                self.run_shot(load=None, arm_timeout_s=1.0)
+        self.assertFalse(self.enabled)
+        self.scope.timed_ttl_window.assert_not_called()
+        self.scope.read_waveforms.assert_not_called()
+        self.scope.stop.assert_called_once()
 
     def test_hardware_interlock_and_preexisting_wavegen_block_arming(self):
         self.laser.read_system_faults.return_value = SystemFault.INTERLOCK_OPEN
@@ -121,11 +149,20 @@ class ShotTests(unittest.TestCase):
         self.assertFalse(self.enabled)
         self.scope.timed_ttl_window.assert_not_called()
 
-    def test_expired_arm_or_premature_external_pulse_never_starts_wavegen(self):
+    def test_expired_arm_or_premature_scope_trigger_never_starts_wavegen(self):
         with self.assertRaises(TimeoutError):
             self.run_shot(arm_timeout_s=1e-9)
-        with self.assertRaisesRegex(RuntimeError, 'Unexpected laser counter'):
-            self.run_shot(progress=lambda _: self.pulses(1))
+        self.scope.single_trigger_seen.return_value = True
+        with self.assertRaisesRegex(RuntimeError, 'Scope triggered before'):
+            self.run_shot()
+        self.scope.timed_ttl_window.assert_not_called()
+        self.assertFalse(self.enabled)
+
+    def test_active_trigger_input_blocks_wavegen(self):
+        self.laser.read_system_status.side_effect = lambda: (SystemStatus.TRIGGER_INPUT if self.enabled
+                                                            else SystemStatus.STANDBY)
+        with self.assertRaisesRegex(RuntimeError, 'Trigger input is already active'):
+            self.run_shot()
         self.scope.timed_ttl_window.assert_not_called()
         self.assertFalse(self.enabled)
 
@@ -134,13 +171,25 @@ class ShotTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'OFF unconfirmed'):
             self.run_shot()
         self.assertFalse(self.enabled)
-        self.scope.timed_ttl_window.side_effect = lambda *a, **kw: self.pulses(1)
+        self.scope.timed_ttl_window.side_effect = self.gate
         self.scope.wait_for_single.side_effect = AcquisitionTimeout('missing trigger')
-        with self.assertRaises(ShotTraceError) as missing:
+        with self.assertRaisesRegex(AcquisitionTimeout, 'missing trigger'):
             self.run_shot()
-        self.assertIsInstance(missing.exception.__cause__, AcquisitionTimeout)
-        self.assertEqual(missing.exception.count, self.count)
         self.scope.read_waveforms.assert_not_called()
+
+    def test_lost_laser_connection_after_trigger_blocks_confirmation(self):
+        def disconnect(*args, **kwargs):
+            self.gate()
+            self.laser.is_connected = False
+            return True
+
+        self.scope.timed_ttl_window.side_effect = disconnect
+        with self.assertRaisesRegex(ConnectionError, 'Laser OFF unconfirmed'):
+            self.run_shot()
+        self.assertNotIn('disarmed', self.events)
+        self.scope.timed_ttl_window.assert_called_once()
+        self.scope.read_waveforms.assert_not_called()
+        self.scope.stop.assert_called_once()
 
     def test_scope_triggered_before_laser_enable_blocks_arming(self):
         self.scope.require_untriggered_single.side_effect = RuntimeError('Premature trigger')
@@ -168,22 +217,22 @@ class ShotTests(unittest.TestCase):
         self.scope.timed_ttl_window.assert_not_called()
         self.assertFalse(self.enabled)
 
-    def test_late_scope_trigger_cannot_be_attached_to_a_counted_pulse(self):
-        def missing_edge(*args, **kwargs):
-            self.pulses(1)
-            return False
-
-        self.scope.timed_ttl_window.side_effect = missing_edge
-        with self.assertRaises(ShotTraceError) as missing:
+    def test_no_edge_in_wavegen_window_does_not_attach_a_later_trace(self):
+        self.scope.timed_ttl_window.side_effect = None
+        self.scope.timed_ttl_window.return_value = False
+        with self.assertRaisesRegex(AcquisitionTimeout, 'WaveGen window'):
             self.run_shot()
-        self.assertEqual(missing.exception.count, 501)
+        self.laser.turn_off.assert_called_once()
+        self.scope.timed_ttl_window.assert_called_once()
         self.scope.wait_for_single.assert_not_called()
         self.scope.read_waveforms.assert_not_called()
 
-    def test_external_source_works_without_scope(self):
-        count, measurement = acquire_shot(self.laser, None, scope_setup(), load=None, fire=self.fire,
-                                         cancel=self.cancel, progress=lambda stage: self.pulses(1) if stage=='armed' else None)
-        self.assertEqual(count, 501)
+    def test_external_input_seen_without_scope_ends_the_arming_window(self):
+        self.laser.read_system_status.side_effect = lambda: (SystemStatus.TRIGGER_INPUT if self.enabled
+                                                             else SystemStatus.STANDBY)
+        with patch.object(self.cancel, 'wait', side_effect=AssertionError('Trigger input was already active.')):
+            measurement = acquire_shot(self.laser, None, scope_setup(), load=None, fire=self.fire,
+                                       cancel=self.cancel, progress=self.progress)
         self.assertIsNone(measurement)
         self.assertFalse(self.enabled)
 

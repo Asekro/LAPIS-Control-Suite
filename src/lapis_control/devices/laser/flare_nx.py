@@ -683,7 +683,11 @@ class FlareNx:
 
     def read_pulse_count(self) -> int:
         """Read the resettable uint32 shot counter without changing it (OEM 6.3.7)."""
-        reply = self.query_parameter("HEAD:PULS:COUNT")
+        return self.parse_pulse_count(self.query_parameter("HEAD:PULS:COUNT"))
+
+    @staticmethod
+    def parse_pulse_count(reply: str) -> int:
+        """Decode one HEAD:PULS:COUNT reply, including the firmware's scientific notation."""
         # Firmware V3.0.24 reports e.g. "2.1322 * 10^4" for 21322 shots.
         match = re.fullmatch(
             r"([0-9]{1,10}(?:\.[0-9]{1,10})?)(?:\s*\*\s*10\^([0-9]{1,2}))?"

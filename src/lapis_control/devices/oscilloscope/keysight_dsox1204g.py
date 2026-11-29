@@ -4,7 +4,8 @@ Device driver without GUI, plotting, file export, or laser measurement workflows
 Reference: Keysight 9018-07747, Rev. 02.12.0000, September 2021.
 All quantities use SI units: s, V, Hz. No automatic reset or generator start.
 """
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import logging
 import math
@@ -406,9 +407,9 @@ class KeysightDSOX1204G:
                             if int(self.query_scpi(":AER?")):
                                 return
                         else:
-                            self._trigger_seen |= bool(int(self.query_scpi(":TER?")))
+                            triggered = self.single_trigger_seen()
                             status = self.operation_status()
-                            if self._trigger_seen and not status["running"]:
+                            if triggered and not status["running"]:
                                 self._single_pending = False
                                 self.check_errors()
                                 return
@@ -426,6 +427,17 @@ class KeysightDSOX1204G:
         """Wait for a fresh AER event; this does not guarantee external signal timing."""
         self._wait_single(timeout_s, poll_s, True, cancel)
 
+    def single_trigger_seen(self, *, timeout_s: float | None = None) -> bool:
+        """Read and remember the clear-on-read trigger event for the pending Single."""
+        with self._lock:
+            if not self._single_pending:
+                raise ScopeError("No Single acquisition pending.")
+            limit = nullcontext() if timeout_s is None else self._timeout(
+                min(self.timeout_ms / 1000, _number(timeout_s, "timeout_s", 0)))
+            with limit:
+                self._trigger_seen |= bool(int(self.query_scpi(":TER?")))
+            return self._trigger_seen
+
     def require_untriggered_single(self) -> None:
         """Verify a pending Single is still running and preserve any trigger event read."""
         with self._lock:
@@ -433,9 +445,8 @@ class KeysightDSOX1204G:
                 raise ScopeError("No Single acquisition pending.")
             # AER clears on read. Its Wait Trig summary need not persist after wait_until_armed().
             status = self.operation_status()
-            self._trigger_seen |= bool(int(self.query_scpi(":TER?")))
             register = status["register"]
-            if self._trigger_seen:
+            if self.single_trigger_seen():
                 raise ScopeError(f"Premature trigger on the oscilloscope (TER=1, OPER=0x{register:X}). "
                                  "Check the trigger channel, slope and level.")
             if not status["running"]:
@@ -676,12 +687,15 @@ class KeysightDSOX1204G:
                         log.exception("WaveGen shutdown attempt failed; check the device")
                 raise
 
-    def timed_ttl_window(self, max_on_s: float, cancel: Event, *, deadline: float | None = None) -> bool:
+    def timed_ttl_window(self, max_on_s: float, cancel: Event, *, deadline: float | None = None,
+                         on_timing: Callable[[float, float | None, float], None] | None = None) -> bool:
         """Enable WaveGen once and request OFF on the first trigger, cancellation or deadline.
 
         Poll the TRG bit in *STB? without consuming TER. Return whether the scope
         reported the edge in time. The caller can then complete the fresh Single
-        with wait_for_single(). USB and host timing cannot guarantee a pulse count.
+        with wait_for_single(). After verified OFF, on_timing receives monotonic
+        host times for the ON command, the in-window trigger report (if any), and
+        the OFF readback. USB and host timing cannot guarantee a pulse count.
         """
         with self._lock:
             if self._ttl_config is None or not self._single_pending:
@@ -732,8 +746,11 @@ class KeysightDSOX1204G:
                         raise
                 self.check_errors()
             if detected_at is not None and off_confirmed_at - detected_at >= period:
-                raise ScopeError("WaveGen OFF confirmed a period or more after the trigger; inspect the pulse count.")
-            return detected_at is not None and detected_at < cutoff
+                raise ScopeError("WaveGen OFF confirmed a period or more after the trigger. Inspect the scope trace.")
+            in_window = detected_at is not None and detected_at < cutoff
+            if on_timing is not None:
+                on_timing(start, detected_at if in_window else None, off_confirmed_at)
+            return in_window
 
     def status(self):
         """Read basic status and measurement settings without resetting or changing outputs."""

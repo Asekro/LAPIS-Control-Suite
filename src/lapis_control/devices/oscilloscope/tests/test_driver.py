@@ -223,6 +223,17 @@ class DriverTests(unittest.TestCase):
         self.assertFalse(self.scope._single_pending)
         self.assertLess(self.inst.commands.index(':TER?'),self.inst.commands.index(':SINGle'))
         self.assertGreaterEqual(self.inst.commands.count(':TER?'),3)
+    def test_single_trigger_poll_preserves_event_for_download_and_resets_on_new_arm(self):
+        self.inst.events_after_single = deque(['1', '0'])
+        self.scope.arm_single()
+        self.assertTrue(self.scope.single_trigger_seen())
+        self.scope.wait_for_single(timeout_s=.1)
+        with self.assertRaisesRegex(ScopeError, 'No Single acquisition pending'):
+            self.scope.single_trigger_seen()
+        self.inst.events_after_single = deque(['0'])
+        self.scope.arm_single()
+        self.assertFalse(self.scope.single_trigger_seen())
+
     def test_trigger_without_completion_times_out(self):
         self.scope.arm_single(); self.inst.values[':TER?']='1'
         self.inst.values[':OPERegister:CONDition?']='8'
@@ -318,9 +329,17 @@ class DriverTests(unittest.TestCase):
             if now >= 0.545:
                 self.inst.values.update({'*STB?': '129', ':TER?': '1', ':OPERegister:CONDition?': '0'})
 
+        def record(start, edge, off):
+            self.assertEqual(self.inst.values[':WGEN:OUTPut?'], '0')
+            self.assertEqual(start, 0)
+            self.assertAlmostEqual(edge, .545)
+            self.assertGreaterEqual(off, edge)
+
+        timing = Mock(side_effect=record)
         with (patch('lapis_control.devices.oscilloscope.keysight_dsox1204g.time.monotonic', side_effect=lambda: now),
               patch.object(cancel, 'wait', side_effect=advance)):
-            self.assertTrue(self.scope.timed_ttl_window(.75, cancel))
+            self.assertTrue(self.scope.timed_ttl_window(.75, cancel, on_timing=timing))
+        timing.assert_called_once()
         self.assertLess(now, .551)
         on = self.inst.commands.index(':WGEN:OUTPut 1')
         off = self.inst.commands.index(':WGEN:OUTPut OFF', on)
@@ -343,8 +362,11 @@ class DriverTests(unittest.TestCase):
         self.scope.arm_single()
         self.inst.values[':OPERegister:CONDition?'] = '8'
         cancel = Event()
+        timing = Mock()
         with patch.object(cancel, 'wait', side_effect=lambda _: cancel.set()):
-            self.assertFalse(self.scope.timed_ttl_window(.75, cancel))
+            self.assertFalse(self.scope.timed_ttl_window(.75, cancel, on_timing=timing))
+        timing.assert_called_once()
+        self.assertIsNone(timing.call_args.args[1])
         self.assertEqual(self.inst.commands.count('*STB?'), 1)
         self.assertEqual(self.inst.values[':WGEN:OUTPut?'], '0')
 

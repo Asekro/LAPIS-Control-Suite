@@ -9,7 +9,8 @@ import time
 
 from lapis_control.configuration import Device
 from lapis_control.devices.bender.iseg_nhs import Bender, ChannelStatus, PartialUpdateError
-from lapis_control.devices.laser.flare_nx import FlareNx, SystemFault
+from lapis_control.devices.laser.flare_nx import (FlareNx, FlareNxCommandError, FlareNxProtocolError,
+                                                 FlareNxTimeoutError, SystemFault)
 from lapis_control.devices.oscilloscope.keysight_dsox1204g import KeysightDSOX1204G
 from lapis_control.devices.vacuum.edwards_tic import EdwardsTIC, EdwardsTicError
 from .bender_voltage import ramp_down
@@ -29,11 +30,15 @@ def address(device: Device) -> str:
 def laser_status(laser: FlareNx) -> dict:
     faults = laser.read_system_faults()
     status = laser.read_system_status()
-    return dict(controller=laser.query_parameter('*IDN?'), interlock_open=bool(faults & SystemFault.INTERLOCK_OPEN),
-                interlock_fault=bool(faults & SystemFault.INTERLOCK_FAULT), faults=f'0x{faults:08X}',
-                status=f'0x{status:08X}', enabled=laser.read_laser_enabled(),
-                mode=laser.read_pulse_mode(), count=laser.read_pulse_count(),
-                temperature_c=laser.read_head_temperature_c(), remote=laser.read_remote_enabled())
+    report = dict(controller=laser.query_parameter('*IDN?'), interlock_open=bool(faults & SystemFault.INTERLOCK_OPEN),
+                  interlock_fault=bool(faults & SystemFault.INTERLOCK_FAULT), faults=f'0x{faults:08X}',
+                  status=f'0x{status:08X}', enabled=laser.read_laser_enabled(), mode=laser.read_pulse_mode(),
+                  temperature_c=laser.read_head_temperature_c(), remote=laser.read_remote_enabled())
+    try:
+        report['count'] = laser.read_pulse_count()
+    except (FlareNxCommandError, FlareNxProtocolError, FlareNxTimeoutError) as exc:
+        report.update(count=None, count_error=str(exc))
+    return report
 
 
 def bender_status(bender: Bender) -> dict:

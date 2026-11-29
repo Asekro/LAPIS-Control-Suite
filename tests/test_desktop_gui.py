@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from lapis_control.devices.laser.flare_nx import FlareNx, SystemFault, SystemStatus
+from lapis_control.devices.laser.flare_nx import FlareNx, FlareNxProtocolError, SystemFault, SystemStatus
 from lapis_control.devices.bender.iseg_nhs import Bender
 from lapis_control.workflows.laboratory import BenderControl
 from tests.test_bender_voltage import TrialSerial
@@ -353,6 +353,7 @@ class DesktopTests(unittest.TestCase):
         self.connect('vacuum')
         self.vac.read_turbo_pump_state.assert_not_called()
         self.w.vacuum.monitor.click()
+        self.laser.read_pulse_count.side_effect = lambda: 700
         self.prepare_shot()
         self.w.refresh('vacuum')
         self.wait_for(lambda: not self.w.jobs.busy('vacuum'))
@@ -368,8 +369,10 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.enabled)
         self.assertEqual(self.inst.commands.count(':WGEN:OUTPut 1'), 1)
         self.assertEqual(self.inst.values[':WGEN:OUTPut?'], '0')
+        self.assertEqual(self.w.laser.count.text(), '700')
         metadata = self.w.data.measurement.metadata
-        self.assertEqual(metadata['laser_counts'], (700, 701))
+        self.assertNotIn('laser_counts', metadata)
+        self.assertEqual(metadata['trigger_source'], 'wavegen')
         self.assertEqual(metadata['pressure_at_arm_request']['pressure_pa'], 2.3e-6)
         with TemporaryDirectory() as folder:
             path = Path(folder)/'trace.npz'
@@ -390,6 +393,63 @@ class DesktopTests(unittest.TestCase):
                 self.w.data.csv.click()
                 self.idle()
             self.assertIn('Detektor', path.with_suffix('.csv').read_text(encoding='utf-8'))
+
+    def test_shot_does_not_depend_on_or_overwrite_the_status_counter(self):
+        self.prepare_shot()
+        self.assertEqual(self.w.laser.count.text(), '700')
+        self.inst.counter += 1  # The controller publishes an earlier pulse while armed.
+        self.laser.read_pulse_count.reset_mock()
+        self.w.laser.fire.click()
+        self.idle()
+        self.laser.read_pulse_count.assert_not_called()
+        self.assertFalse(self.enabled)
+        self.assertEqual(self.w.laser.phase.text(), 'Scope-Trigger erfasst · Kurve übertragen · Laser aus')
+        self.assertEqual(self.w.laser.count.text(), '700')
+        self.assertEqual(self.w.laser.emission.text(), 'AUS')
+        self.assertEqual(self.inst.commands.count(':WGEN:OUTPut 1'), 1)
+        self.w.nav['laser'].click()
+        self.w.laser.refresh.click()
+        self.idle()
+        self.assertEqual(self.w.laser.count.text(), '702')
+
+    def test_queued_arm_survives_an_unavailable_status_counter(self):
+        self.connect('laser')
+        self.connect('oscilloscope')
+        self.w.nav['laser'].click()
+        started, release = Event(), Event()
+
+        def unreadable_count():
+            started.set()
+            release.wait(3)
+            raise FlareNxProtocolError('Invalid pulse counter')
+
+        self.laser.read_pulse_count.side_effect = unreadable_count
+        self.w.laser.refresh.click()
+        try:
+            self.wait_for(started.is_set)
+            self.w.laser.arm.click()
+        finally:
+            release.set()
+        self.wait_for(self.w.laser.fire.isEnabled)
+        self.assertEqual(self.w.laser.count.text(), 'Unbekannt')
+        self.assertNotIn(':WGEN:OUTPut 1', self.inst.commands)
+        self.w.laser.fire.click()
+        self.idle()
+        self.assertFalse(self.enabled)
+        self.assertEqual(len(self.w.records), 1)
+
+    def test_missing_scope_trigger_reports_missing_acquisition_after_off(self):
+        self.prepare_shot()
+        query = self.inst.query
+        with (patch.object(self.inst, 'query', side_effect=lambda cmd: '0' if cmd == '*STB?' else query(cmd)),
+              self.assertLogs('lapis_control', 'ERROR')):
+            self.w.laser.fire.click()
+            self.idle()
+        self.assertEqual(self.w.laser.phase.text(), 'Laser aus · keine frische Scope-Aufnahme')
+        self.assertEqual(self.w.laser.emission.text(), 'AUS')
+        self.assertEqual(self.inst.values[':WGEN:OUTPut?'], '0')
+        self.assertFalse(self.w.records)
+        self.assertEqual(self.inst.commands.count(':WGEN:OUTPut 1'), 1)
 
     def test_armed_banner_keeps_countdown_during_status_updates(self):
         self.prepare_shot()
@@ -429,18 +489,18 @@ class DesktopTests(unittest.TestCase):
         self.laser.close.assert_called_once()
         self.assertTrue(self.inst.closed)
 
-    def test_selected_external_arm_timeout_disarms_without_pulse(self):
+    def test_external_window_without_scope_ends_without_a_pulse_verdict(self):
         self.connect('laser')
         page = self.w.laser
         page.source.setCurrentIndex(1)
         page.arm_timeout.setValue(1)
-        with self.assertLogs('lapis_control', 'ERROR'):
-            page.arm.click()
-            self.wait_for(lambda: self.w.armed)
-            self.assertTrue(self.enabled)
-            self.assertFalse(page.arm_timeout.isEnabled())
-            self.idle()
-        self.assertIn('Arming window expired', page.phase.text())
+        page.arm.click()
+        self.wait_for(lambda: self.w.armed)
+        self.assertTrue(self.enabled)
+        self.assertFalse(page.arm_timeout.isEnabled())
+        self.idle()
+        self.assertEqual(page.phase.text(), 'Externes Triggerfenster beendet · Laser aus')
+        self.assertFalse(self.w.records)
         self.laser.turn_off.assert_called_once_with()
         self.assertFalse(self.enabled)
         self.assertEqual(self.inst.counter, 700)

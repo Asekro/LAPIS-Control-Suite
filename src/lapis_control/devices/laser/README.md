@@ -12,6 +12,10 @@ Im Projekt-Kernel zuerst die Offline-Tests ausführen. Für einen Hardwaretest d
 4. **Nur scharfstellen (Light On) ohne TTL-Puls.** Bei geschlossenem Interlock und durchgehendem TTL-Low am Triggereingang die gleichnamige Zelle einzeln ausführen. Sie prüft Modus 3, bestätigt ENA auf ON und schaltet sofort wieder aus. Erwartet wird eine Kopfzählerdifferenz von null.
 5. **Einzelpuls prüfen.** Erst mit nachgewiesener Einzelpulsquelle und manuell freigegebenem Interlock den Scharftest ausführen. `arm_single_shot()` prüft bei aktivem Handshake den Modus, ENA, REM, Softwaretrigger, Fehlerregister und Standby mit inaktivem Triggereingang. Bei unklarem Ergebnis des ENA-Schreibbefehls versucht der Treiber die Abschaltung und schließt den Port. Das Notebook wartet auf den externen Puls und vergleicht den Kopfzähler vor der Freigabe mit dem Stand nach bestätigtem OFF. Erwartet wird eine Differenz von eins.
 
+6. **Kopfzähler zeitlich vermessen.** Der manuelle Versuch protokolliert jede Rohantwort von `HEAD:PULS:COUNT` vor und nach dem TTL sowie bis 65 Sekunden nach bestätigtem Laser-AUS. Einzeln wählbar sind sofortiges AUS, eine kurze Beobachtung bei weiter aktivem ENA nach WaveGen-AUS und eine Kontrolle beim Scharfstellen ohne TTL. [Versuch im Laser-Notebook](test_laser.ipynb#Kopfzähler-zeitlich-vermessen)
+
+Im gespeicherten Lauf `SOFORT_AUS` lieferten alle 225 Abfragen den Rohwert `2.1334 * 10^4` (21 334). Die letzte Antwort kam 65,1 s nach bestätigtem Laser-AUS. Im TTL-Fenster meldete das Scope keine Flanke. Aus diesem Lauf lässt sich daher keine Zeit zwischen einem Schuss und einer Zähleränderung bestimmen.
+
 Der automatische Test `python -m unittest discover -s src/lapis_control/devices/laser/tests -v` läuft vom Repository-Root ohne Hardware. Ein Tastendruck auf *Single* begrenzt beim DSOX1204G die Aufnahme. Der implementierte WaveGen-Pulsmodus erzeugt einen periodischen Pulszug. Für den scharfen Test muss die Quelle einen einzelnen Puls liefern können.
 
 **Herstellerabgleich.** Das OEM-Handbuch 1306058 AE beschreibt Interlock und Quittierung in Abschnitt 5.2.4, Single Shot in 6.3.2.3, REM in 6.3.3 und den Pulszähler in 6.3.7. Die Registerbelegung steht in Tabellen 8-2 und 8-4. Die beigefügte Tabelle *User Command Set*, Blatt *User Commands*, nennt 32-Bit-Hexwerte für `SYST:STAT` und `SYST:FAUL` (Zeilen 15/16), `uint8` für den Pulsmodus (Zeile 23), die Schalterformate für ENA, REM und TRI (Zeilen 27–29) sowie `uint32` für `HEAD:PULS:COUNT` (Zeile 42). Die parameterlose Abfrage liest den rücksetzbaren Kopfzähler. Die Tests lassen den Zähler unangetastet.
@@ -20,11 +24,10 @@ Der automatische Test `python -m unittest discover -s src/lapis_control/devices/
 
 Die Desktop-Anwendung verwendet im WaveGen-Modus die im Scope-Notebook unter 9c
 erprobten 0–5-V-Pulse mit 20 µs bei 2 Hz. Sie schaltet WaveGen auf die erste
-Rückmeldung des gewählten Scope-Triggers aus, schaltet den Laser aus und prüft
-den Kopfzähler auf genau einen zusätzlichen Puls. Für eine
+Rückmeldung des gewählten Scope-Triggers aus, schaltet den Laser aus und lädt
+die frische Einzelaufnahme herunter. Der Kopfzähler ist im Controllerstatus ablesbar. Für eine
 hardwareseitig begrenzte Einzelausgabe steht der Modus mit externer Quelle zur
-Verfügung. Die gespeicherten Ergebnisse dieses Notebooks stammen aus dem
-extern ausgelösten Versuch. [Desktop-Bedienung](../../../../README.md#am-arbeitsplatz)
+Verfügung. [Desktop-Bedienung](../../../../README.md#am-arbeitsplatz)
 
 1. Das LAPIS-Projekt öffnen. Dieser Treiber liegt unter `src/lapis_control/devices/laser/`.
 2. Python 3.10 oder neuer und die Python-Erweiterung für VS Code installieren.
@@ -120,7 +123,7 @@ Die Handshake-Abfrage akzeptiert ohne Schnittstellenauswahl ausschließlich ON/O
 
 Die implementierten Befehle wurden mit der eingescannten Befehlstabelle auf den gedruckten Seiten 59–64 und dem OEM-Handbuch 1306058 AE abgeglichen. Beide Fassungen haben unterschiedliche Kapitel- und Seitenzählungen. Der bisherige Empfangspuffer wird vor jedem Befehl gelöscht; verspätete Antworten können dabei verloren gehen.
 
-Die Statuszelle wurde am 24. November 2026 mit Firmware V3.0.24 an COM10 geprüft. Der Controller wies `SYST:COM:HAND on` mit `ERR-220` zurück. Mit `handshake_interface: "USB"` meldete die USB-Handshake-Abfrage `ON`. Bei offenem Interlock lieferte `SYST:FAUL` den Wert `000C0000` (offen und Interlockfehler), ENA und REM meldeten jeweils `OFF`. Der Kopfzähler gab `2.1322 * 10^4` für 21 322 Pulse zurück. Die Statuszelle einschließlich bestätigter Abschaltung lief durch. Der Scharftest mit externem Puls steht aus.
+Die Statuszelle wurde am 24. November 2026 mit Firmware V3.0.24 an COM10 geprüft. Der Controller wies `SYST:COM:HAND on` mit `ERR-220` zurück. Mit `handshake_interface: "USB"` meldete die USB-Handshake-Abfrage `ON`. Bei offenem Interlock lieferte `SYST:FAUL` den Wert `000C0000` (offen und Interlockfehler), ENA und REM meldeten jeweils `OFF`. Der Kopfzähler gab `2.1322 * 10^4` für 21 322 Pulse zurück. Die Statuszelle einschließlich bestätigter Abschaltung lief durch. Im separat gespeicherten Einzelpulstest mit externer Quelle stieg der Kopfzähler von 21 325 auf 21 326.
 
 ## Dateien
 
