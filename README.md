@@ -52,6 +52,7 @@ LAPIS-Control-Suite/
 │   ├── devices/
 │   │   ├── base_device.py        Optionale minimale Basis, keine Pflichtvererbung
 │   │   ├── bender/               Treiber, Notebook, Dokumentation und tests/
+│   │   ├── extrel_command_system/ Erster Kommunikationstest mit dem Extrel-Controller
 │   │   ├── laser/                Treiber, Notebook, Dokumentation und tests/
 │   │   ├── oscilloscope/         Treiber, Notebook, Dokumentation und tests/
 │   │   └── vacuum/               Edwards TIC, Notebook, Dokumentation und tests/
@@ -87,6 +88,7 @@ Python-Paketinstallation erforderlich. Details: [Einrichtung](docs/development/s
 | Keysight DSOX1204G | [README](src/lapis_control/devices/oscilloscope/README.md) | [test_oscilloscope.ipynb](src/lapis_control/devices/oscilloscope/test_oscilloscope.ipynb) |
 | Coherent Flare NX | [README](src/lapis_control/devices/laser/README.md) | [test_laser.ipynb](src/lapis_control/devices/laser/test_laser.ipynb) |
 | Edwards TIC / nEXT 300 / nXDS | [README](src/lapis_control/devices/vacuum/README.md) | [test_vacuum.ipynb](src/lapis_control/devices/vacuum/test_vacuum.ipynb) |
+| Extrel Command System (erster TCP-Test mit Firmwareabfrage) | [README](src/lapis_control/devices/extrel_command_system/README.md) | [test_extrel_command_system.ipynb](src/lapis_control/devices/extrel_command_system/test_extrel_command_system.ipynb) |
 
 Alle vorhandenen Offline-Regressionstests gemeinsam, ohne Gerätezugriff:
 
@@ -131,7 +133,7 @@ Kommunikationsparameter. Eine lokale Kopie `config/devices.local.json` wird von 
 ignoriert. `lapis_control.configuration.load_devices(path)` prüft die gewählte
 Datei und erzeugt unverbundene Geräteobjekte. Die JSON enthält ausschließlich
 einstellbare Werte. Das feste Kommunikationsprotokoll legt der jeweilige Treiber fest.
-Die Geräte-Notebooks wählen die Datei über `CONFIG_PATH`. Details und ein Beispiel
+Die Notebooks der integrierten Geräte wählen die Datei über `CONFIG_PATH`. Details und ein Beispiel
 stehen in der [Konfigurationsanleitung](config/README.md).
 
 Dokumentation und Notebook-Erklärungen sind Deutsch; Programmbezeichner,
